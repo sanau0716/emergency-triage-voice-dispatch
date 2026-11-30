@@ -1,0 +1,1186 @@
+{
+  "name": "Emergency Dispatch — 02 Deterministic Triage & Ticket Sync",
+  "nodes": [
+    {
+      "id": "803b1a98-5fdf-43ae-b12f-7a525f79f138",
+      "name": "Webhook: Triage Submit",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        192
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "emergency-dispatch/triage/submit",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode"
+      },
+      "webhookId": "b0d6e1da-b24f-4452-8dfd-67bbcf14e848"
+    },
+    {
+      "id": "b84e996d-5dc1-4930-9fde-9716214b852f",
+      "name": "Normalize Retell / Tool Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $input.first().json || {};\nconst raw = req.body || req;\nconst callObj = raw.call || {};\nconst customData = callObj.call_analysis?.custom_analysis_data || {};\nconst src = Object.keys(customData).length ? { ...raw, ...customData } : raw;\nconst callId = String(src.call_id || callObj.call_id || `call_${Date.now()}`).trim();\nconst validProps = ['residential', 'commercial', 'multi_family'];\nreturn [{\n  json: {\n    call_id: callId,\n    caller_name: String(src.caller_name || 'Unknown Caller').trim(),\n    caller_phone: String(src.caller_phone || callObj.from_number || '').trim(),\n    caller_email: String(src.caller_email || src.email || '').trim(),\n    service_address: String(src.service_address || '').trim(),\n    service_zip: String(src.service_zip || src.zip_code || '').trim(),\n    property_type: validProps.includes(src.property_type) ? src.property_type : 'unknown',\n    trade_category: String(src.trade_category || src.job_type || 'unknown').trim().toLowerCase(),\n    issue_summary: String(src.issue_summary || '').trim(),\n    severity_flags: typeof src.severity_flags === 'object' && src.severity_flags ? src.severity_flags : {},\n    is_after_hours: Boolean(src.is_after_hours),\n    emergency_fee_approved: Boolean(src.emergency_fee_approved),\n    life_safety_hard_stop: Boolean(src.life_safety_hard_stop),\n    whisper_summary: String(src.whisper_summary || '').trim(),\n    recording_url: String(src.recording_url || callObj.recording_url || '').trim(),\n    transcript: String(src.transcript || callObj.transcript || '').trim()\n  }\n}];"
+      }
+    },
+    {
+      "id": "09986c64-0331-4b16-955e-95d5addca74e",
+      "name": "Evaluate Idempotency State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const firstRow = $input.first().json || {};\nconst existing = firstRow.id ? firstRow : null;\nconst payload = $('Normalize Retell / Tool Payload').first().json;\nconst alreadyFinalized = Boolean(existing && existing.status && existing.status !== 'pending_intake');\nreturn [{ json: { ...payload, existing_ticket: existing, already_finalized: alreadyFinalized } }];"
+      }
+    },
+    {
+      "id": "980d1bbe-3579-4a03-8032-79ae5cbdd3c5",
+      "name": "IF Already Finalized",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        896,
+        192
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.already_finalized }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "347043e4-adbd-4667-9ba1-3bff8ec22c33",
+      "name": "Respond: Idempotent Replay",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1568,
+        40
+      ],
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        },
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, idempotent_replay: true, recording_synced: true, ticket_id: $(\"Evaluate Idempotency State\").first().json.existing_ticket.id, ticket_number: $(\"Evaluate Idempotency State\").first().json.existing_ticket.ticket_number, urgency_tier: $(\"Evaluate Idempotency State\").first().json.existing_ticket.urgency_tier, status: $(\"Evaluate Idempotency State\").first().json.existing_ticket.status, escalation_triggered: false }) }}"
+      }
+    },
+    {
+      "id": "4b937658-88fd-4d1a-8ad9-1e016e083b8b",
+      "name": "Deterministic P1/P2/P3 Rules Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        288
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const p = $input.first().json;\nconst flags = p.severity_flags || {};\nconst allowedZips = ($env.ALLOWED_ZIPS || '1200,1630,1634,1550,1100,10001,10002,10003,10011,10014').split(',').map((z) => z.trim()).filter(Boolean);\nconst supportedTrades = ($env.SUPPORTED_TRADES || 'plumbing,hvac').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);\nconst afterHoursFee = Number($env.AFTER_HOURS_FEE_USD || 149);\nconst combinedText = `${p.issue_summary || ''} ${p.transcript || ''}`;\nconst lifeSafetyPatterns = [\n  { key: 'gas_leak_keyword', re: /\\b(gas\\s+leak|smell\\s+(of\\s+)?gas|rotten\\s+egg|sulfur\\s+smell|hissing\\s+gas)\\b/i },\n  { key: 'fire_smoke_keyword', re: /\\b(on\\s+fire|active\\s+flames?|smoke\\s+coming|electrical\\s+fire)\\b/i },\n  { key: 'electrical_arc_keyword', re: /\\b(arcing|sparking\\s+(panel|wires?|outlet)|downed\\s+power\\s+line)\\b/i },\n  { key: 'co_alarm_keyword', re: /\\b(carbon\\s+monoxide\\s+alarm|co\\s+(alarm|detector)\\s+(going\\s+off|beeping|sounding))\\b/i }\n];\nconst reasons = [];\nlet urgencyTier = 'P3';\nlet status = 'scheduled';\nlet priorityScore = 10;\nlet dispatchOnCall = false;\nlet lifeSafetyHardStop = Boolean(p.life_safety_hard_stop);\nif (flags.gas_smell) { lifeSafetyHardStop = true; reasons.push('flag:gas_smell'); }\nif (flags.fire_or_smoke) { lifeSafetyHardStop = true; reasons.push('flag:fire_or_smoke'); }\nif (flags.electrical_arcing) { lifeSafetyHardStop = true; reasons.push('flag:electrical_arcing'); }\nif (flags.co_alarm) { lifeSafetyHardStop = true; reasons.push('flag:co_alarm'); }\nfor (const rule of lifeSafetyPatterns) {\n  if (rule.re.test(combinedText)) { lifeSafetyHardStop = true; reasons.push(`regex:${rule.key}`); }\n}\nconst zipMatch = String(p.service_zip || '').match(/\\b\\d{4,5}\\b/);\nconst normalizedZip = zipMatch ? zipMatch[0] : '';\nif (lifeSafetyHardStop) {\n  urgencyTier = 'LIFE_SAFETY'; status = 'life_safety_aborted'; priorityScore = 999; dispatchOnCall = false;\n  reasons.push('hard_stop_evacuate_call_911');\n} else if (!normalizedZip || !allowedZips.includes(normalizedZip) || !supportedTrades.includes(p.trade_category)) {\n  urgencyTier = 'REJECTED'; status = 'out_of_area'; priorityScore = 0; dispatchOnCall = false;\n  if (!normalizedZip || !allowedZips.includes(normalizedZip)) reasons.push(`zip_out_of_area:${normalizedZip || 'missing'}`);\n  if (!supportedTrades.includes(p.trade_category)) reasons.push(`unsupported_trade:${p.trade_category}`);\n} else {\n  priorityScore = 0;\n  const rules = [\n    ['active_flooding', 100], ['shutoff_inaccessible', 95], ['sewage_backup', 95],\n    ['no_heat_freezing', 90], ['no_ac_extreme_heat', 85], ['commercial_shutdown', 85],\n    ['total_water_loss', 80], ['contained_leak', 60], ['no_hot_water', 55],\n    ['single_fixture_clog', 50], ['partial_hvac_issue', 45]\n  ];\n  for (const [k, w] of rules) { if (flags[k]) { priorityScore += w; reasons.push(`${k} (+${w})`); } }\n  if (priorityScore >= 80) {\n    if (p.is_after_hours && !p.emergency_fee_approved) {\n      urgencyTier = 'P2'; status = 'scheduled'; dispatchOnCall = false;\n      reasons.push('after_hours_fee_declined_downgraded_to_P2');\n    } else {\n      urgencyTier = 'P1'; status = 'new'; dispatchOnCall = true;\n      reasons.push(p.is_after_hours ? 'after_hours_fee_approved' : 'business_hours_p1_dispatch');\n    }\n  } else if (priorityScore >= 40) {\n    urgencyTier = 'P2'; status = 'scheduled'; dispatchOnCall = false; reasons.push('same_day_urgent_queue');\n  } else {\n    urgencyTier = 'P3'; status = 'scheduled'; priorityScore = Math.max(priorityScore, 10); dispatchOnCall = false;\n    reasons.push('standard_next_business_day');\n  }\n}\nreturn [{ json: { ...p, service_zip: normalizedZip || p.service_zip, urgency_tier: urgencyTier, priority_score: priorityScore, status, dispatch_on_call: dispatchOnCall, life_safety_hard_stop: lifeSafetyHardStop, emergency_fee_amount: p.is_after_hours && urgencyTier === 'P1' ? afterHoursFee : 0, classification_reasons: reasons, company_name: $env.COMPANY_NAME || 'Apex Emergency Plumbing & HVAC' } }];"
+      }
+    },
+    {
+      "id": "9b94d494-9abd-4387-8c2b-baa41b635639",
+      "name": "Assemble Ticket Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2048,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "let ticket = {};\ntry { const u = $('Update Pending Ticket (Supabase)').first()?.json; if (u && u.id) ticket = u; } catch {}\ntry { const c = $('Create New Ticket (Supabase)').first()?.json; if (!ticket.id && c && c.id) ticket = c; } catch {}\nconst decision = $('Deterministic P1/P2/P3 Rules Engine').first().json;\nconst photos = $input.all().map((i) => i.json).filter((p) => p && p.public_url);\nreturn [{\n  json: {\n    ticket_id: ticket.id,\n    ticket_number: ticket.ticket_number,\n    call_id: decision.call_id,\n    caller_name: decision.caller_name,\n    caller_phone: decision.caller_phone,\n    caller_email: decision.caller_email,\n    urgency_tier: decision.urgency_tier,\n    priority_score: decision.priority_score,\n    status: decision.status,\n    dispatch_on_call: decision.dispatch_on_call,\n    life_safety_hard_stop: decision.life_safety_hard_stop,\n    classification_reasons: decision.classification_reasons,\n    photos_linked: photos.length,\n    company_name: decision.company_name\n  }\n}];"
+      }
+    },
+    {
+      "id": "e8976671-fe31-4d2f-ba68-6f7231dbb5cf",
+      "name": "Route by Urgency Tier",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        2272,
+        320
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "LIFE_SAFETY",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.urgency_tier }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "LIFE_SAFETY"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "REJECTED",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.urgency_tier }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "REJECTED"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "P1_DISPATCH",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.dispatch_on_call }}",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    },
+                    "rightValue": ""
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "P2_OR_P3"
+        }
+      }
+    },
+    {
+      "id": "4776c848-796e-4a56-bf08-6dcfcda4ba4d",
+      "name": "Respond: Life-Safety Aborted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2752,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, idempotent_replay: false, ticket_id: $(\"Assemble Ticket Context\").first().json.ticket_id, ticket_number: $(\"Assemble Ticket Context\").first().json.ticket_number, urgency_tier: \"LIFE_SAFETY\", status: \"life_safety_aborted\", life_safety_hard_stop: true, dispatch_on_call: false, escalation_triggered: false }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "42567aa9-bbf7-4408-abc2-58bb10e18121",
+      "name": "Respond: Out of Area",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2528,
+        192
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, idempotent_replay: false, ticket_id: $json.ticket_id, ticket_number: $json.ticket_number, urgency_tier: \"REJECTED\", status: \"out_of_area\", dispatch_on_call: false, escalation_triggered: false }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "11687983-75d0-4362-a95b-47c4f9079c54",
+      "name": "Prepare WF03 Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        2752,
+        384
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf03-ticket-id",
+              "name": "ticket_id",
+              "value": "={{ $(\"Assemble Ticket Context\").first().json.ticket_id }}",
+              "type": "string"
+            },
+            {
+              "id": "wf03-call-id",
+              "name": "call_id",
+              "value": "={{ $(\"Assemble Ticket Context\").first().json.call_id }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "380cdbee-9654-472e-ad3b-e8626f07dcb9",
+      "name": "Trigger WF03 Escalation Ladder",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        2976,
+        384
+      ],
+      "parameters": {
+        "mode": "once",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "32SeLpv8r0PX7jwZ",
+          "cachedResultName": "Emergency Dispatch — 03 On-Call Escalation Ladder"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "6715dd61-52cf-4d00-87dc-baccba7a101b",
+      "name": "Respond: P1 Escalating",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        3200,
+        384
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, idempotent_replay: false, ticket_id: $(\"Assemble Ticket Context\").first().json.ticket_id, ticket_number: $(\"Assemble Ticket Context\").first().json.ticket_number, urgency_tier: \"P1\", priority_score: $(\"Assemble Ticket Context\").first().json.priority_score, status: \"new\", dispatch_on_call: true, photos_linked: $(\"Assemble Ticket Context\").first().json.photos_linked, escalation_triggered: true }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "1d4e9183-39bb-4b1b-b1ab-7a33c69a79b4",
+      "name": "Respond: P2/P3 Scheduled",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2976,
+        576
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, idempotent_replay: false, ticket_id: $(\"Assemble Ticket Context\").first().json.ticket_id, ticket_number: $(\"Assemble Ticket Context\").first().json.ticket_number, urgency_tier: $(\"Assemble Ticket Context\").first().json.urgency_tier, priority_score: $(\"Assemble Ticket Context\").first().json.priority_score, status: \"scheduled\", dispatch_on_call: false, photos_linked: $(\"Assemble Ticket Context\").first().json.photos_linked, escalation_triggered: false }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "d80ac009-013b-4b01-bb28-0adc6a08067f",
+      "name": "Sticky Note 5d6dd22b",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -40
+      ],
+      "parameters": {
+        "color": 4,
+        "content": "### CREDENTIAL — Retell AI Webhook Auth (Connected)\n- **Header Auth:** Wired to **`X-Awtomate-Secret`**.\n- Point Retell AI `submit_triage_ticket` & `post_call_webhook_url` here with header `X-Awtomate-Secret`.",
+        "height": 170,
+        "width": 350
+      }
+    },
+    {
+      "id": "993238b8-6e66-4360-8d74-ac14b720fdf5",
+      "name": "Sticky Note e95591a6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        -200
+      ],
+      "parameters": {
+        "color": 5,
+        "content": "### CREDENTIALS — Supabase + Retell AI Connected\n- **Supabase Nodes:** Native nodes wired to **`Supabase for Emergency Dispatch`** (no `SUPABASE_URL` env var needed!).\n- **Post-Call Replay (`Fetch Call Recording`):** Uses **`Retell AI`** Bearer credential (`GET /v2/get-call/{call_id}`) to backfill recording & transcript on post-call webhooks without duplicating dispatch!",
+        "height": 210,
+        "width": 500
+      }
+    },
+    {
+      "id": "cd94e5f6-cf53-41cb-a65b-448403dbadb5",
+      "name": "Sticky Note c1e6e36c",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2528,
+        170
+      ],
+      "parameters": {
+        "color": 4,
+        "content": "### CREDENTIAL — Gmail Caller Confirmations (Connected)\n- **Type:** Gmail OAuth2 (`gmailOAuth2`) -> Auto-wired to **`Gmail account`**\n- Sends instant HTML P1 / P2 / P3 ticket confirmations to `caller_email` (zero SMS cost in PH).",
+        "height": 170,
+        "width": 360
+      }
+    },
+    {
+      "id": "be093a88-ced6-427a-b5a8-450490b1706b",
+      "name": "Email Caller: P1 Confirmed (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2528,
+        384
+      ],
+      "parameters": {
+        "emailType": "html",
+        "message": "={{ \"<div style=\\\"font-family:system-ui,sans-serif;max-width:480px;padding:20px;background:#0f172a;color:#f8fafc;border-radius:12px;border-left:5px solid #ef4444;\\\"><h2 style=\\\"margin:0 0 8px;color:#f87171;\\\">P1 Emergency Ticket Confirmed</h2><p>Hi <strong>\" + $json.caller_name + \"</strong>,</p><p>Your emergency ticket <strong>\" + $json.ticket_number + \"</strong> is active. Our on-call technician has been alerted via Telegram and will contact you at <strong>\" + $json.caller_phone + \"</strong> shortly.</p></div>\" }}",
+        "operation": "send",
+        "options": {
+          "appendAttribution": false
+        },
+        "resource": "message",
+        "sendTo": "={{ $json.caller_email }}",
+        "subject": "={{ \"[\" + $json.company_name + \"] P1 Emergency Confirmed — \" + $json.ticket_number }}"
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "795ecd0b-4b42-467a-836b-66f4b9b9e650"
+    },
+    {
+      "id": "714fb62d-757d-49d8-ad78-26c6d746a24d",
+      "name": "Email Caller: P2/P3 Scheduled (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2752,
+        576
+      ],
+      "parameters": {
+        "emailType": "html",
+        "message": "={{ \"<div style=\\\"font-family:system-ui,sans-serif;max-width:480px;padding:20px;background:#0f172a;color:#f8fafc;border-radius:12px;\\\"><h2 style=\\\"margin:0 0 8px;color:#38bdf8;\\\">Ticket \" + $(\"Assemble Ticket Context\").first().json.ticket_number + \" Scheduled (\" + $(\"Assemble Ticket Context\").first().json.urgency_tier + \")</h2><p>Hi <strong>\" + $(\"Assemble Ticket Context\").first().json.caller_name + \"</strong>,</p><p>\" + ($(\"Assemble Ticket Context\").first().json.urgency_tier === \"P2\" ? \"You are queued for urgent same-day / first-morning dispatch.\" : \"You are booked for our next business day schedule.\") + \"</p></div>\" }}",
+        "operation": "send",
+        "options": {
+          "appendAttribution": false
+        },
+        "resource": "message",
+        "sendTo": "={{ $(\"Assemble Ticket Context\").first().json.caller_email }}",
+        "subject": "={{ \"[\" + $(\"Assemble Ticket Context\").first().json.company_name + \"] Ticket \" + $(\"Assemble Ticket Context\").first().json.ticket_number + \" Confirmed (\" + $(\"Assemble Ticket Context\").first().json.urgency_tier + \")\" }}"
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "eb6c7b48-fbbf-49e6-a1f9-a3fcb55bd2b7"
+    },
+    {
+      "id": "ab5e622a-5c89-4ae0-ae15-485aa7635bae",
+      "name": "Idempotency Check by call_id",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        448,
+        192
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "call_id",
+              "keyValue": "={{ $json.call_id }}"
+            }
+          ]
+        },
+        "limit": 1,
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "resource": "row",
+        "returnAll": false,
+        "tableId": "tickets"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "90e2e31f-a56a-4854-a46e-a79fc0da277f",
+      "name": "Fetch Call Recording (Retell AI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1120,
+        40
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "method": "GET",
+        "url": "=https://api.retellai.com/v2/get-call/{{ encodeURIComponent($json.call_id) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "f9492ee1-2e55-4566-bd3c-0fa8aecd0aa4",
+      "name": "Sync Recording & Transcript (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1344,
+        40
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "recording_url",
+              "fieldValue": "={{ $json.recording_url || $(\"Evaluate Idempotency State\").first().json.recording_url || \"\" }}"
+            },
+            {
+              "fieldId": "transcript",
+              "fieldValue": "={{ $json.transcript || $(\"Evaluate Idempotency State\").first().json.transcript || \"\" }}"
+            }
+          ]
+        },
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $(\"Evaluate Idempotency State\").first().json.existing_ticket.id }}"
+            }
+          ]
+        },
+        "matchType": "allFilters",
+        "operation": "update",
+        "resource": "row",
+        "tableId": "tickets"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "488ccdf9-e4c1-42b0-b08f-914422bf243a",
+      "name": "IF Existing Pending Ticket",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1344,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ Boolean($json.existing_ticket?.id) }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          }
+        }
+      }
+    },
+    {
+      "id": "3ad0ad1b-6cdb-43bf-89c0-d861e970b680",
+      "name": "Update Pending Ticket (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        240
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "status",
+              "fieldValue": "={{ $json.status }}"
+            },
+            {
+              "fieldId": "urgency_tier",
+              "fieldValue": "={{ $json.urgency_tier }}"
+            },
+            {
+              "fieldId": "priority_score",
+              "fieldValue": "={{ $json.priority_score }}"
+            },
+            {
+              "fieldId": "classification_reasons",
+              "fieldValue": "={{ $json.classification_reasons }}"
+            },
+            {
+              "fieldId": "trade_category",
+              "fieldValue": "={{ $json.trade_category }}"
+            },
+            {
+              "fieldId": "caller_name",
+              "fieldValue": "={{ $json.caller_name }}"
+            },
+            {
+              "fieldId": "caller_phone",
+              "fieldValue": "={{ $json.caller_phone }}"
+            },
+            {
+              "fieldId": "caller_email",
+              "fieldValue": "={{ $json.caller_email }}"
+            },
+            {
+              "fieldId": "service_address",
+              "fieldValue": "={{ $json.service_address }}"
+            },
+            {
+              "fieldId": "service_zip",
+              "fieldValue": "={{ $json.service_zip }}"
+            },
+            {
+              "fieldId": "property_type",
+              "fieldValue": "={{ $json.property_type }}"
+            },
+            {
+              "fieldId": "issue_summary",
+              "fieldValue": "={{ $json.issue_summary }}"
+            },
+            {
+              "fieldId": "severity_flags",
+              "fieldValue": "={{ $json.severity_flags }}"
+            },
+            {
+              "fieldId": "is_after_hours",
+              "fieldValue": "={{ $json.is_after_hours }}"
+            },
+            {
+              "fieldId": "emergency_fee_amount",
+              "fieldValue": "={{ $json.emergency_fee_amount }}"
+            },
+            {
+              "fieldId": "emergency_fee_approved",
+              "fieldValue": "={{ $json.emergency_fee_approved }}"
+            },
+            {
+              "fieldId": "life_safety_hard_stop",
+              "fieldValue": "={{ $json.life_safety_hard_stop }}"
+            },
+            {
+              "fieldId": "recording_url",
+              "fieldValue": "={{ $json.recording_url }}"
+            },
+            {
+              "fieldId": "transcript",
+              "fieldValue": "={{ $json.transcript }}"
+            },
+            {
+              "fieldId": "whisper_summary",
+              "fieldValue": "={{ $json.whisper_summary }}"
+            }
+          ]
+        },
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $json.existing_ticket.id }}"
+            }
+          ]
+        },
+        "matchType": "allFilters",
+        "operation": "update",
+        "resource": "row",
+        "tableId": "tickets"
+      }
+    },
+    {
+      "id": "8283c633-9e18-4b92-80db-61fffdf2bcdc",
+      "name": "Create New Ticket (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        416
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "call_id",
+              "fieldValue": "={{ $json.call_id }}"
+            },
+            {
+              "fieldId": "status",
+              "fieldValue": "={{ $json.status }}"
+            },
+            {
+              "fieldId": "urgency_tier",
+              "fieldValue": "={{ $json.urgency_tier }}"
+            },
+            {
+              "fieldId": "priority_score",
+              "fieldValue": "={{ $json.priority_score }}"
+            },
+            {
+              "fieldId": "classification_reasons",
+              "fieldValue": "={{ $json.classification_reasons }}"
+            },
+            {
+              "fieldId": "trade_category",
+              "fieldValue": "={{ $json.trade_category }}"
+            },
+            {
+              "fieldId": "caller_name",
+              "fieldValue": "={{ $json.caller_name }}"
+            },
+            {
+              "fieldId": "caller_phone",
+              "fieldValue": "={{ $json.caller_phone }}"
+            },
+            {
+              "fieldId": "caller_email",
+              "fieldValue": "={{ $json.caller_email }}"
+            },
+            {
+              "fieldId": "service_address",
+              "fieldValue": "={{ $json.service_address }}"
+            },
+            {
+              "fieldId": "service_zip",
+              "fieldValue": "={{ $json.service_zip }}"
+            },
+            {
+              "fieldId": "property_type",
+              "fieldValue": "={{ $json.property_type }}"
+            },
+            {
+              "fieldId": "issue_summary",
+              "fieldValue": "={{ $json.issue_summary }}"
+            },
+            {
+              "fieldId": "severity_flags",
+              "fieldValue": "={{ $json.severity_flags }}"
+            },
+            {
+              "fieldId": "is_after_hours",
+              "fieldValue": "={{ $json.is_after_hours }}"
+            },
+            {
+              "fieldId": "emergency_fee_amount",
+              "fieldValue": "={{ $json.emergency_fee_amount }}"
+            },
+            {
+              "fieldId": "emergency_fee_approved",
+              "fieldValue": "={{ $json.emergency_fee_approved }}"
+            },
+            {
+              "fieldId": "life_safety_hard_stop",
+              "fieldValue": "={{ $json.life_safety_hard_stop }}"
+            },
+            {
+              "fieldId": "recording_url",
+              "fieldValue": "={{ $json.recording_url }}"
+            },
+            {
+              "fieldId": "transcript",
+              "fieldValue": "={{ $json.transcript }}"
+            },
+            {
+              "fieldId": "whisper_summary",
+              "fieldValue": "={{ $json.whisper_summary }}"
+            }
+          ]
+        },
+        "operation": "create",
+        "resource": "row",
+        "tableId": "tickets"
+      }
+    },
+    {
+      "id": "2dc89c7f-aaf4-4dde-b64b-3a791c6adf73",
+      "name": "Link Mid-Call Photos (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1824,
+        320
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "ticket_id",
+              "fieldValue": "={{ $json.id }}"
+            }
+          ]
+        },
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "call_id",
+              "keyValue": "={{ $(\"Deterministic P1/P2/P3 Rules Engine\").first().json.call_id }}"
+            }
+          ]
+        },
+        "matchType": "allFilters",
+        "operation": "update",
+        "resource": "row",
+        "tableId": "ticket_photos"
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "cae2c3d8-defc-4558-96b6-9806e198e63f",
+      "name": "Log Suppressed Life-Safety",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2528,
+        0
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "ticket_id",
+              "fieldValue": "={{ $json.ticket_id }}"
+            },
+            {
+              "fieldId": "step_number",
+              "fieldValue": "={{ 0 }}"
+            },
+            {
+              "fieldId": "action",
+              "fieldValue": "suppressed_life_safety"
+            },
+            {
+              "fieldId": "channel",
+              "fieldValue": "system"
+            },
+            {
+              "fieldId": "notes",
+              "fieldValue": "Life-safety hard-stop triggered; zero technicians dispatched."
+            }
+          ]
+        },
+        "operation": "create",
+        "resource": "row",
+        "tableId": "escalation_logs"
+      }
+    },
+    {
+      "id": "0fa5332b-11f7-4704-8c88-f953582a219e",
+      "name": "Log Suppressed Non-P1",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2528,
+        576
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "ticket_id",
+              "fieldValue": "={{ $json.ticket_id }}"
+            },
+            {
+              "fieldId": "step_number",
+              "fieldValue": "={{ 0 }}"
+            },
+            {
+              "fieldId": "action",
+              "fieldValue": "suppressed_non_p1"
+            },
+            {
+              "fieldId": "channel",
+              "fieldValue": "system"
+            },
+            {
+              "fieldId": "notes",
+              "fieldValue": "={{ \"Scheduled as \" + $json.urgency_tier + \"; on-call ladder suppressed.\" }}"
+            }
+          ]
+        },
+        "operation": "create",
+        "resource": "row",
+        "tableId": "escalation_logs"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Triage Submit": {
+      "main": [
+        [
+          {
+            "node": "Normalize Retell / Tool Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Idempotency State": {
+      "main": [
+        [
+          {
+            "node": "IF Already Finalized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Already Finalized": {
+      "main": [
+        [
+          {
+            "node": "Fetch Call Recording (Retell AI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Deterministic P1/P2/P3 Rules Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Ticket Context": {
+      "main": [
+        [
+          {
+            "node": "Route by Urgency Tier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Urgency Tier": {
+      "main": [
+        [
+          {
+            "node": "Log Suppressed Life-Safety",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Out of Area",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email Caller: P1 Confirmed (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Suppressed Non-P1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare WF03 Input": {
+      "main": [
+        [
+          {
+            "node": "Trigger WF03 Escalation Ladder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger WF03 Escalation Ladder": {
+      "main": [
+        [
+          {
+            "node": "Respond: P1 Escalating",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Caller: P1 Confirmed (Gmail)": {
+      "main": [
+        [
+          {
+            "node": "Prepare WF03 Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Caller: P2/P3 Scheduled (Gmail)": {
+      "main": [
+        [
+          {
+            "node": "Respond: P2/P3 Scheduled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Retell / Tool Payload": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Check by call_id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Check by call_id": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Idempotency State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Call Recording (Retell AI)": {
+      "main": [
+        [
+          {
+            "node": "Sync Recording & Transcript (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync Recording & Transcript (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Respond: Idempotent Replay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deterministic P1/P2/P3 Rules Engine": {
+      "main": [
+        [
+          {
+            "node": "IF Existing Pending Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Existing Pending Ticket": {
+      "main": [
+        [
+          {
+            "node": "Update Pending Ticket (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create New Ticket (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Pending Ticket (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Link Mid-Call Photos (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create New Ticket (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Link Mid-Call Photos (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Link Mid-Call Photos (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Assemble Ticket Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Suppressed Life-Safety": {
+      "main": [
+        [
+          {
+            "node": "Respond: Life-Safety Aborted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Suppressed Non-P1": {
+      "main": [
+        [
+          {
+            "node": "Email Caller: P2/P3 Scheduled (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "a042bd58-51ac-4b5b-aa7e-1282aab1017a",
+      "name": "Idempotency Check, Triage & DB Sync",
+      "nodeNames": [
+        "Normalize Retell / Tool Payload",
+        "Idempotency Check by call_id",
+        "Evaluate Idempotency State",
+        "IF Already Finalized",
+        "Fetch Call Recording (Retell AI)",
+        "Sync Recording & Transcript (Supabase)",
+        "Respond: Idempotent Replay",
+        "Deterministic P1/P2/P3 Rules Engine",
+        "IF Existing Pending Ticket",
+        "Update Pending Ticket (Supabase)",
+        "Create New Ticket (Supabase)",
+        "Link Mid-Call Photos (Supabase)",
+        "Assemble Ticket Context",
+        "Sticky Note e95591a6"
+      ],
+      "description": "Deduplicates by call_id (syncing Retell recordings on replay), scores P1/P2/P3, saves to native Supabase"
+    },
+    {
+      "id": "5507718f-53cc-49a5-ad5a-278520c20cad",
+      "name": "Urgency Routing, Gmail & P1 Escalation",
+      "nodeNames": [
+        "Route by Urgency Tier",
+        "Log Suppressed Life-Safety",
+        "Respond: Life-Safety Aborted",
+        "Respond: Out of Area",
+        "Email Caller: P1 Confirmed (Gmail)",
+        "Prepare WF03 Input",
+        "Trigger WF03 Escalation Ladder",
+        "Respond: P1 Escalating",
+        "Log Suppressed Non-P1",
+        "Email Caller: P2/P3 Scheduled (Gmail)",
+        "Respond: P2/P3 Scheduled",
+        "Sticky Note c1e6e36c"
+      ],
+      "description": "Suppresses non-P1/life-safety alerts, emails caller via Gmail, launches WF03 Telegram ladder on P1"
+    }
+  ],
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1f62437a-07c7-46e9-8df4-7daa5f21b214"
+}

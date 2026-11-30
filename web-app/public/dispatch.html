@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Live Dispatch Board — Emergency Triage Voice AI</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 antialiased">
+  <!-- Top Command Header -->
+  <header class="sticky top-0 z-20 border-b border-slate-800 bg-slate-950/90 backdrop-blur">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-red-500/15 text-red-400 ring-1 ring-red-500/40">
+          <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+          </svg>
+        </span>
+        <div>
+          <h1 class="text-base font-bold tracking-tight text-white sm:text-lg">Live Emergency Dispatch Board</h1>
+          <p class="flex items-center gap-2 text-xs text-slate-400">
+            <span class="inline-block h-2 w-2 rounded-full bg-emerald-400"></span>
+            <span id="metaLine">Connecting...</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5">
+        <label class="flex items-center gap-2 rounded-xl bg-slate-900 px-3 py-1.5 text-xs ring-1 ring-slate-800">
+          <span class="text-slate-400">Acting Tech:</span>
+          <select id="techSelector" class="bg-transparent font-semibold text-sky-300 focus:outline-none"></select>
+        </label>
+        <button
+          id="refreshBtn"
+          type="button"
+          class="rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 ring-1 ring-slate-700 hover:bg-slate-700"
+        >
+          Refresh
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-7xl px-4 py-5 sm:px-6">
+    <!-- KPI Strip -->
+    <section id="kpiStrip" class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div class="rounded-2xl bg-red-950/40 p-3.5 ring-1 ring-red-800/50">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-red-300">P1 Emergencies</p>
+        <p id="kpiP1" class="mt-1 text-2xl font-bold text-white">0</p>
+      </div>
+      <div class="rounded-2xl bg-amber-950/40 p-3.5 ring-1 ring-amber-700/50">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-amber-300">Escalating Now</p>
+        <p id="kpiEscalating" class="mt-1 text-2xl font-bold text-white">0</p>
+      </div>
+      <div class="rounded-2xl bg-orange-950/30 p-3.5 ring-1 ring-orange-800/40">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-orange-300">P2 Urgent</p>
+        <p id="kpiP2" class="mt-1 text-2xl font-bold text-white">0</p>
+      </div>
+      <div class="rounded-2xl bg-sky-950/30 p-3.5 ring-1 ring-sky-800/40">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-sky-300">P3 Scheduled</p>
+        <p id="kpiP3" class="mt-1 text-2xl font-bold text-white">0</p>
+      </div>
+      <div class="col-span-2 rounded-2xl bg-rose-950/30 p-3.5 ring-1 ring-rose-800/40 sm:col-span-1">
+        <p class="text-[11px] font-semibold uppercase tracking-wider text-rose-300">Life-Safety Stops</p>
+        <p id="kpiLifeSafety" class="mt-1 text-2xl font-bold text-white">0</p>
+      </div>
+    </section>
+
+    <!-- On-Call Roster + Filters -->
+    <section class="mt-5 flex flex-wrap items-center justify-between gap-3">
+      <div id="filterBar" class="flex flex-wrap gap-1.5"></div>
+      <div id="rosterStrip" class="flex flex-wrap items-center gap-2 text-xs"></div>
+    </section>
+
+    <!-- Ticket Feed -->
+    <section id="ticketList" class="mt-5 space-y-4"></section>
+
+    <!-- Empty State -->
+    <section id="emptyState" class="hidden mt-8 rounded-2xl border border-dashed border-slate-800 p-10 text-center text-slate-400">
+      <p class="text-base font-semibold text-slate-200">No dispatch tickets yet</p>
+      <p class="mt-1 text-sm">Run <code class="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">npm test</code> or send a webhook to <code class="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">/webhook/triage/submit</code> to see live triage &amp; escalation.</p>
+    </section>
+  </main>
+
+  <!-- Photo Lightbox Modal -->
+  <div id="photoModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/85 p-4">
+    <div class="relative max-w-3xl">
+      <button id="closeModal" class="absolute -right-2 -top-10 rounded-full bg-slate-800 px-3 py-1 text-sm font-semibold text-white">Close ×</button>
+      <img id="modalImg" src="" alt="Ticket attachment" class="max-h-[82vh] rounded-2xl shadow-2xl" />
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed bottom-4 right-4 z-40 hidden rounded-xl bg-slate-800 px-4 py-3 text-sm font-medium text-white shadow-xl ring-1 ring-slate-700"></div>
+
+  <script>
+    const FILTERS = ['ALL', 'P1', 'P2', 'P3', 'LIFE_SAFETY', 'REJECTED'];
+    let currentFilter = 'ALL';
+    let lastData = null;
+
+    const TIER_STYLES = {
+      P1: {
+        border: 'border-l-4 border-l-red-500 ring-red-500/30',
+        badge: 'bg-red-500/20 text-red-300 ring-1 ring-red-500/50',
+        label: 'P1 EMERGENCY'
+      },
+      LIFE_SAFETY: {
+        border: 'border-l-4 border-l-rose-600 ring-rose-500/50 bg-rose-950/20',
+        badge: 'bg-rose-600 text-white font-bold',
+        label: 'LIFE-SAFETY STOP · 911'
+      },
+      P2: {
+        border: 'border-l-4 border-l-orange-400 ring-orange-400/25',
+        badge: 'bg-orange-500/20 text-orange-300 ring-1 ring-orange-500/40',
+        label: 'P2 URGENT SAME-DAY'
+      },
+      P3: {
+        border: 'border-l-4 border-l-sky-400 ring-sky-400/25',
+        badge: 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40',
+        label: 'P3 NEXT BUSINESS DAY'
+      },
+      REJECTED: {
+        border: 'border-l-4 border-l-slate-500 ring-slate-700',
+        badge: 'bg-slate-700/60 text-slate-300 ring-1 ring-slate-600',
+        label: 'OUT OF AREA'
+      }
+    };
+
+    function esc(str) {
+      return String(str ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;');
+    }
+
+    function showToast(msg, isError = false) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.className = isError
+        ? 'fixed bottom-4 right-4 z-40 rounded-xl bg-red-900 px-4 py-3 text-sm font-medium text-white shadow-xl ring-1 ring-red-600'
+        : 'fixed bottom-4 right-4 z-40 rounded-xl bg-emerald-900 px-4 py-3 text-sm font-medium text-white shadow-xl ring-1 ring-emerald-600';
+      setTimeout(() => t.classList.add('hidden'), 3500);
+    }
+
+    function openLightbox(url) {
+      document.getElementById('modalImg').src = url;
+      const m = document.getElementById('photoModal');
+      m.classList.remove('hidden');
+      m.classList.add('flex');
+    }
+
+    document.getElementById('closeModal').addEventListener('click', () => {
+      const m = document.getElementById('photoModal');
+      m.classList.add('hidden');
+      m.classList.remove('flex');
+    });
+    document.getElementById('photoModal').addEventListener('click', (e) => {
+      if (e.target.id === 'photoModal') document.getElementById('closeModal').click();
+    });
+
+    function renderFilters() {
+      const bar = document.getElementById('filterBar');
+      bar.innerHTML = FILTERS.map((f) => {
+        const active = f === currentFilter;
+        return `<button data-filter="${f}" class="rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+          active
+            ? 'bg-sky-500 text-slate-950'
+            : 'bg-slate-900 text-slate-300 ring-1 ring-slate-800 hover:bg-slate-800'
+        }">${f.replace('_', ' ')}</button>`;
+      }).join('');
+      bar.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          currentFilter = btn.dataset.filter;
+          renderFilters();
+          if (lastData) renderBoard(lastData);
+        });
+      });
+    }
+
+    async function claimJob(ticketId) {
+      const techId = document.getElementById('techSelector').value;
+      if (!techId) return showToast('Select a technician first.', true);
+      try {
+        const res = await fetch(`/api/tickets/${encodeURIComponent(ticketId)}/claim`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tech_id: techId })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.claimed) {
+          showToast(data.message || data.error || 'Could not claim ticket', true);
+        } else {
+          showToast(data.message || 'Ticket claimed!');
+        }
+        await loadData();
+      } catch (err) {
+        showToast('Network error while claiming ticket', true);
+      }
+    }
+
+    function renderBoard(data) {
+      const tickets = data.tickets || [];
+      const techs = data.technicians || [];
+
+      document.getElementById('metaLine').textContent =
+        `Store: ${data.mode} · Auto-refresh 3s · ${tickets.length} ticket${tickets.length === 1 ? '' : 's'}`;
+
+      // Populate tech selector once
+      const sel = document.getElementById('techSelector');
+      if (sel.options.length === 0 && techs.length > 0) {
+        techs.forEach((t) => {
+          const opt = document.createElement('option');
+          opt.value = t.id;
+          opt.textContent = `${t.name} (P${t.on_call_priority})`;
+          sel.appendChild(opt);
+        });
+      }
+
+      // Render roster pills
+      document.getElementById('rosterStrip').innerHTML =
+        `<span class="text-slate-500">On-Call Ladder:</span>` +
+        techs
+          .filter((t) => t.is_on_call)
+          .map(
+            (t) =>
+              `<span class="rounded-full bg-slate-900 px-2.5 py-1 text-slate-300 ring-1 ring-slate-800">${
+                t.role === 'ops_manager' ? 'Ops' : `#${t.on_call_priority}`
+              } ${esc(t.name)}</span>`
+          )
+          .join('');
+
+      // KPIs
+      document.getElementById('kpiP1').textContent = tickets.filter((t) => t.urgency_tier === 'P1').length;
+      document.getElementById('kpiEscalating').textContent = tickets.filter((t) => t.status === 'escalating' || t.status === 'ops_escalated').length;
+      document.getElementById('kpiP2').textContent = tickets.filter((t) => t.urgency_tier === 'P2').length;
+      document.getElementById('kpiP3').textContent = tickets.filter((t) => t.urgency_tier === 'P3').length;
+      document.getElementById('kpiLifeSafety').textContent = tickets.filter((t) => t.urgency_tier === 'LIFE_SAFETY').length;
+
+      const filtered = currentFilter === 'ALL'
+        ? tickets
+        : tickets.filter((t) => t.urgency_tier === currentFilter);
+
+      const list = document.getElementById('ticketList');
+      const empty = document.getElementById('emptyState');
+
+      if (filtered.length === 0) {
+        list.innerHTML = '';
+        empty.classList.remove('hidden');
+        return;
+      }
+      empty.classList.add('hidden');
+
+      list.innerHTML = filtered
+        .map((t) => {
+          const style = TIER_STYLES[t.urgency_tier] || TIER_STYLES.P3;
+          const canClaim =
+            !t.life_safety_hard_stop &&
+            t.urgency_tier !== 'REJECTED' &&
+            !t.assigned_tech_id &&
+            ['new', 'escalating', 'ops_escalated', 'scheduled'].includes(t.status);
+
+          const statusPill = (() => {
+            if (t.status === 'claimed') return `<span class="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40">Claimed by ${esc(t.assigned_technician?.name || 'Tech')}</span>`;
+            if (t.status === 'escalating') return `<span class="animate-pulse rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-300 ring-1 ring-amber-500/40">Escalating · Step ${t.escalation_step}</span>`;
+            if (t.status === 'ops_escalated') return `<span class="rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-bold text-white">OPS MANAGER ESCALATED</span>`;
+            if (t.status === 'life_safety_aborted') return `<span class="rounded-full bg-rose-900/80 px-2.5 py-0.5 text-xs font-semibold text-rose-200 ring-1 ring-rose-600">HARD-STOP · ZERO DISPATCH</span>`;
+            return `<span class="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-300 ring-1 ring-slate-700">${esc(t.status)}</span>`;
+          })();
+
+          const feePill = t.is_after_hours
+            ? t.emergency_fee_approved
+              ? `<span class="rounded-md bg-emerald-950 px-2 py-0.5 text-[11px] text-emerald-300 ring-1 ring-emerald-800">After-Hours Fee $${t.emergency_fee_amount || 149} Approved</span>`
+              : `<span class="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">After-Hours · Fee Not Approved</span>`
+            : '';
+
+          const photosHtml = (t.photos || []).length
+            ? `<div class="mt-3 flex flex-wrap gap-2">${t.photos
+                .map(
+                  (p) =>
+                    `<button type="button" data-photo="${esc(p.public_url)}" class="group relative h-16 w-16 overflow-hidden rounded-lg ring-1 ring-slate-700 hover:ring-sky-400">
+                      <img src="${esc(p.public_url)}" alt="Job photo" class="h-full w-full object-cover transition group-hover:scale-105" />
+                    </button>`
+                )
+                .join('')}</div>`
+            : '';
+
+          const logsHtml = (t.escalation_logs || []).length
+            ? `<ul class="mt-2 space-y-1 text-xs text-slate-400">${t.escalation_logs
+                .map(
+                  (l) =>
+                    `<li class="flex items-start gap-2"><span class="font-mono text-[11px] text-slate-500">${new Date(l.created_at).toLocaleTimeString()}</span><span class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">${esc(l.action)}</span><span>${esc(l.notes)}</span></li>`
+                )
+                .join('')}</ul>`
+            : '<p class="mt-1 text-xs text-slate-500">No escalation events logged.</p>';
+
+          return `<article class="rounded-2xl bg-slate-900/90 p-4 sm:p-5 ring-1 ${style.border}">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="space-y-1.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rounded-md px-2.5 py-0.5 text-xs font-bold tracking-wide ${style.badge}">${style.label}</span>
+                  <span class="font-mono text-xs font-semibold text-slate-300">${esc(t.ticket_number)}</span>
+                  <span class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">Score: ${t.priority_score}</span>
+                  ${statusPill}
+                  ${feePill}
+                </div>
+                <h2 class="text-base font-semibold text-white">${esc(t.issue_summary || 'Intake pending...')}</h2>
+                <p class="text-xs text-slate-400">
+                  <strong class="text-slate-200">${esc(t.caller_name)}</strong> (${esc(t.caller_phone)}${t.caller_email ? ` &middot; ${esc(t.caller_email)}` : ''})
+                  &middot; ${esc(t.service_address || 'No street address')} ${esc(t.service_zip || '')}
+                  &middot; <span class="capitalize">${esc(t.trade_category)}</span> (${esc(t.property_type)})
+                </p>
+                <div class="flex flex-wrap gap-1 pt-0.5">
+                  ${(t.classification_reasons || [])
+                    .map((r) => `<span class="rounded bg-slate-800/80 px-2 py-0.5 font-mono text-[10px] text-slate-300">${esc(r)}</span>`)
+                    .join('')}
+                </div>
+                ${photosHtml}
+              </div>
+
+              <div class="flex shrink-0 flex-col items-end gap-2">
+                ${
+                  canClaim
+                    ? `<button data-claim="${esc(t.id)}" class="rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98]">Accept Job</button>`
+                    : ''
+                }
+                <span class="text-[11px] text-slate-500">${new Date(t.created_at).toLocaleString()}</span>
+              </div>
+            </div>
+
+            <details class="mt-4 rounded-xl bg-slate-950/70 p-3 ring-1 ring-slate-800/80">
+              <summary class="cursor-pointer text-xs font-semibold text-slate-300">
+                Transcript, Whisper Brief &amp; Escalation Timeline (${(t.escalation_logs || []).length} events)
+              </summary>
+              ${
+                t.whisper_summary
+                  ? `<div class="mt-2.5 rounded-lg bg-sky-950/40 p-2.5 text-xs text-sky-200 ring-1 ring-sky-800/50"><strong>Warm-Transfer Whisper:</strong> ${esc(t.whisper_summary)}</div>`
+                  : ''
+              }
+              ${
+                t.transcript
+                  ? `<pre class="mt-2.5 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-2.5 font-mono text-[11px] leading-relaxed text-slate-300">${esc(t.transcript)}</pre>`
+                  : '<p class="mt-2 text-xs text-slate-500">No transcript captured yet.</p>'
+              }
+              <div class="mt-3 border-t border-slate-800 pt-2">
+                <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Escalation Log</p>
+                ${logsHtml}
+              </div>
+            </details>
+          </article>`;
+        })
+        .join('');
+
+      list.querySelectorAll('[data-claim]').forEach((btn) => {
+        btn.addEventListener('click', () => claimJob(btn.dataset.claim));
+      });
+      list.querySelectorAll('[data-photo]').forEach((btn) => {
+        btn.addEventListener('click', () => openLightbox(btn.dataset.photo));
+      });
+    }
+
+    async function loadData() {
+      try {
+        const res = await fetch('/api/tickets');
+        const data = await res.json();
+        if (data.ok) {
+          lastData = data;
+          renderBoard(data);
+        }
+      } catch (err) {
+        document.getElementById('metaLine').textContent = 'Connection lost — retrying...';
+      }
+    }
+
+    document.getElementById('refreshBtn').addEventListener('click', loadData);
+    renderFilters();
+    loadData();
+    setInterval(loadData, 3000);
+  </script>
+</body>
+</html>

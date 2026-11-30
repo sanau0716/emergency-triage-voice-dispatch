@@ -1,0 +1,759 @@
+{
+  "name": "Emergency Dispatch — 01 Mid-Call Voice Tools",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "emergency-dispatch/midcall/check-service-area",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "3c58fb95-7abd-46c0-a289-7c36cb2d4018",
+      "name": "Webhook: Check Service Area",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "22d7f3b7-220b-4844-97e6-5226fe1f6c6b"
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $input.first().json || {};\nconst body = req.body || req;\nconst allowedZips = ($env.ALLOWED_ZIPS || '1200,1630,1634,1550,1100,10001,10002,10003,10011,10014').split(',').map((z) => z.trim()).filter(Boolean);\nconst supportedTrades = ($env.SUPPORTED_TRADES || 'plumbing,hvac').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);\nconst afterHoursFee = Number($env.AFTER_HOURS_FEE_USD || 149);\nconst rawZip = String(body.zip_code || body.service_zip || '').trim();\nconst zipMatch = rawZip.match(/\\b\\d{4,5}\\b/);\nconst normalizedZip = zipMatch ? zipMatch[0] : '';\nconst normalizedTrade = String(body.job_type || body.trade_category || '').trim().toLowerCase();\nconst now = body.timestamp_iso ? new Date(body.timestamp_iso) : new Date();\nconst tz = $env.BUSINESS_TIMEZONE || 'Asia/Manila';\nconst parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(now);\nconst weekday = parts.find((p) => p.type === 'weekday')?.value || 'Mon';\nconst hour = Number(parts.find((p) => p.type === 'hour')?.value || 12) % 24;\nconst minute = Number(parts.find((p) => p.type === 'minute')?.value || 0);\nconst currentMins = hour * 60 + minute;\nconst [sH, sM] = ($env.BUSINESS_HOURS_START || '08:00').split(':').map(Number);\nconst [eH, eM] = ($env.BUSINESS_HOURS_END || '18:00').split(':').map(Number);\nconst isWeekend = weekday === 'Sat' || weekday === 'Sun';\nconst isAfterHours = isWeekend || currentMins < (sH * 60 + sM) || currentMins >= (eH * 60 + eM);\nif (!normalizedZip || !allowedZips.includes(normalizedZip)) {\n  return [{ json: { eligible: false, normalized_zip: normalizedZip || rawZip, normalized_trade: normalizedTrade, reason: 'zip_out_of_service_area', is_after_hours: isAfterHours, emergency_fee_usd: afterHoursFee, spoken_guidance: `I'm sorry, postal code ${normalizedZip || rawZip} is outside our current service area. Please contact a local licensed ${normalizedTrade || 'plumbing or HVAC'} contractor near you.` } }];\n}\nif (!supportedTrades.includes(normalizedTrade)) {\n  return [{ json: { eligible: false, normalized_zip: normalizedZip, normalized_trade: normalizedTrade, reason: 'unsupported_trade', is_after_hours: isAfterHours, emergency_fee_usd: afterHoursFee, spoken_guidance: `We specialize in ${supportedTrades.join(' and ')} only, so we aren't able to service ${normalizedTrade || 'that trade'}.` } }];\n}\nconst feeNote = isAfterHours ? `Because it is after hours, a $${afterHoursFee} emergency dispatch fee applies for immediate P1 dispatch—confirm explicit verbal approval before dispatching.` : 'We are currently within standard business hours.';\nreturn [{ json: { eligible: true, normalized_zip: normalizedZip, normalized_trade: normalizedTrade, reason: 'ok', is_after_hours: isAfterHours, emergency_fee_usd: afterHoursFee, spoken_guidance: `Great news, postal code ${normalizedZip} is in our ${normalizedTrade} coverage area. ${feeNote}` } }];"
+      },
+      "id": "7afb3467-7638-4821-a23d-45ab1968bae4",
+      "name": "Validate ZIP, Trade & After-Hours (<300ms)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "de7b42fa-df29-4a72-8361-fc03eb18e0c6",
+      "name": "Respond: Service Area Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        496,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "emergency-dispatch/midcall/send-photo-link",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "3cbe4fd2-93d9-4b1e-81c1-ed044a05320a",
+      "name": "Webhook: Send Photo Link",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        224
+      ],
+      "webhookId": "a03fc482-02c8-46b2-a12f-9aa650ebef47"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "photo-call-id",
+              "name": "call_id",
+              "type": "string",
+              "value": "={{ $json.body?.call_id ?? $json.call_id ?? (\"call_\" + $now.toMillis()) }}"
+            },
+            {
+              "id": "photo-email",
+              "name": "caller_email",
+              "type": "string",
+              "value": "={{ $json.body?.email ?? $json.body?.caller_email ?? $json.email ?? \"\" }}"
+            },
+            {
+              "id": "photo-phone",
+              "name": "phone",
+              "type": "string",
+              "value": "={{ $json.body?.phone ?? $json.body?.caller_phone ?? $json.phone ?? \"\" }}"
+            },
+            {
+              "id": "photo-name",
+              "name": "caller_name",
+              "type": "string",
+              "value": "={{ $json.body?.caller_name ?? $json.caller_name ?? \"Customer\" }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "mode": "manual"
+      },
+      "id": "2f1dae84-041b-469c-8171-f5d934965276",
+      "name": "Normalize Photo Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        224,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ticket = $input.first().json || {};\nconst req = $('Normalize Photo Request').first().json;\nconst ttlMin = Number($env.UPLOAD_TOKEN_TTL_MIN || 45);\nconst exp = Math.floor(Date.now() / 1000) + ttlMin * 60;\nconst payloadJson = JSON.stringify({ scope: 'upload', ticket_id: ticket.id, call_id: req.call_id, exp });\nconst payloadB64Url = Buffer.from(payloadJson, 'utf8').toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');\nreturn [{ json: { ticket_id: ticket.id, ticket_number: ticket.ticket_number || '', call_id: req.call_id, caller_email: req.caller_email, phone: req.phone, caller_name: req.caller_name, payload_b64url: payloadB64Url } }];"
+      },
+      "id": "3bfff859-f3b0-4861-ab49-fd657bc626bc",
+      "name": "Build Upload Token Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "value": "={{ $json.payload_b64url }}",
+        "dataPropertyName": "hmac_b64",
+        "encoding": "base64"
+      },
+      "id": "d9085234-b7e4-4e41-bd55-6785de3561b0",
+      "name": "Sign Upload Token HMAC",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Build Upload Token Payload').first().json;\nconst rawSig = String($input.first().json.hmac_b64 || '');\nconst sig = rawSig.replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');\nconst token = `${prev.payload_b64url}.${sig}`;\nconst baseUrl = ($env.PUBLIC_BASE_URL || 'http://localhost:3080').replace(/\\/$/, '');\nconst uploadUrl = `${baseUrl}/upload?token=${encodeURIComponent(token)}`;\nconst company = $env.COMPANY_NAME || 'Apex Emergency Plumbing & HVAC';\nconst subject = `[${company}] Upload Issue Photos — Ticket ${prev.ticket_number}`;\nconst html = `<div style=\"font-family:system-ui,sans-serif;max-width:480px;padding:20px;background:#0f172a;color:#f8fafc;border-radius:12px;\"><h2 style=\"margin:0 0 10px;color:#38bdf8;\">${company}</h2><p>Hi <strong>${prev.caller_name}</strong>,</p><p>Tap the button below on your phone to snap 1–3 photos for ticket <strong>${prev.ticket_number}</strong> (no login required):</p><p style=\"margin:22px 0;\"><a href=\"${uploadUrl}\" style=\"background:#0ea5e9;color:#0f172a;font-weight:700;padding:12px 20px;border-radius:8px;text-decoration:none;display:inline-block;\">Upload Issue Photos Now</a></p><p style=\"font-size:12px;color:#94a3b8;word-break:break-all;\">Direct link: ${uploadUrl}</p></div>`;\nreturn [{ json: { ticket_id: prev.ticket_id, ticket_number: prev.ticket_number, caller_email: prev.caller_email, upload_url: uploadUrl, email_subject: subject, email_html: html } }];"
+      },
+      "id": "011862e3-8e09-420a-997c-f3cbff0ad675",
+      "name": "Assemble Upload URL & Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        },
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ sent: true, channel: \"email\", ticket_id: $(\"Assemble Upload URL & Email\").first().json.ticket_id, ticket_number: $(\"Assemble Upload URL & Email\").first().json.ticket_number, upload_url: $(\"Assemble Upload URL & Email\").first().json.upload_url, email_message_id: $json.id || \"sent\", spoken_confirmation: \"I just emailed a secure photo upload button to your inbox. You can tap it and snap up to three quick photos right now while we stay on the line.\" }) }}"
+      },
+      "id": "70262ebb-aa42-4c3f-875a-70f8a5c8f37c",
+      "name": "Respond: Photo Link Sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2016,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "emergency-dispatch/midcall/warm-transfer",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "bdeb75bd-b7f6-4ac6-b513-72e9123c5b67",
+      "name": "Webhook: Request Warm Transfer",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        544
+      ],
+      "webhookId": "bcd773c4-417b-456a-b3b7-e9a39241c691"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "tr-ticket-id",
+              "name": "ticket_id",
+              "value": "={{ $json.body?.ticket_id ?? $json.ticket_id ?? \"\" }}",
+              "type": "string"
+            },
+            {
+              "id": "tr-whisper",
+              "name": "whisper_summary",
+              "value": "={{ $json.body?.whisper_summary ?? $json.whisper_summary ?? \"\" }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "76fce59c-8a46-4d1a-bf8f-553ca23118aa",
+      "name": "Normalize Transfer Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        224,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $('Normalize Transfer Request').first().json;\nconst ticket = $('Fetch Ticket Eligibility (Supabase)').first().json || {};\nconst tech = $input.first().json || {};\nif (!ticket.id || ticket.life_safety_hard_stop || ticket.urgency_tier !== 'P1') {\n  return [{ json: { transfer_allowed: false, reason: ticket.life_safety_hard_stop ? 'blocked_life_safety' : 'not_p1_emergency', target_number: '', technician_name: '', whisper_summary: '' } }];\n}\nreturn [{ json: { transfer_allowed: true, reason: 'ok', target_number: tech.phone || $env.RETELL_WARM_TRANSFER_NUMBER || '', technician_name: tech.name || 'On-Call Technician', whisper_summary: String(req.whisper_summary || '').slice(0, 240) } }];"
+      },
+      "id": "c81d4e23-5790-4c81-95e1-9bb2562e7ad8",
+      "name": "Guard Warm Transfer Eligibility",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "7778122c-8a0d-4137-92b8-c026cb9ce4fd",
+      "name": "Respond: Transfer Decision",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1120,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "color": 4,
+        "content": "### CREDENTIAL — Retell AI Webhook Auth (Connected)\n- **Header Auth:** Wired to **`X-Awtomate-Secret`** across all 3 Webhook triggers.\n- Use header `X-Awtomate-Secret` with the matching secret in Retell AI custom tools.",
+        "height": 170,
+        "width": 380
+      },
+      "id": "b933e772-dfca-481d-b8b2-da6bcfcaa87e",
+      "name": "Sticky Note 80734724",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -210
+      ]
+    },
+    {
+      "parameters": {
+        "color": 5,
+        "content": "### CREDENTIAL — Supabase Connected (Native Node)\n- Wired to **`Supabase for Emergency Dispatch`** (`supabaseApi`).\n- Reads Host URL & Service Role key directly from the credential—no `SUPABASE_URL` env var needed!",
+        "height": 160,
+        "width": 410
+      },
+      "id": "0089ecb4-270f-423d-a486-22c3f6a46f17",
+      "name": "Sticky Note baa512b1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "color": 5,
+        "content": "### CREDENTIAL — Supabase Connected (Transfer Guard)\n- Both `Fetch Ticket Eligibility` and `Fetch Priority-1 On-Call Tech` use **`Supabase for Emergency Dispatch`**.",
+        "height": 140,
+        "width": 400
+      },
+      "id": "fa1a3d4c-a07b-4919-a989-60a9c1765b76",
+      "name": "Sticky Note b0ee1f05",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        448,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### ENV VARS — Signed Photo Upload Token\n- Set `TOKEN_SIGNING_SECRET` to match your Express web app `.env`.\n- Set `PUBLIC_BASE_URL` (e.g. `https://dispatch.yourdomain.com`).",
+        "height": 170,
+        "width": 340,
+        "color": 6
+      },
+      "id": "8ac410ab-9f6a-428f-9d5f-d8bad4951b74",
+      "name": "Sticky Note a04ddad5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        10
+      ]
+    },
+    {
+      "parameters": {
+        "color": 4,
+        "content": "### CREDENTIAL — Gmail Caller Photo Link (Connected)\n- **Type:** Gmail OAuth2 (`gmailOAuth2`) -> Auto-wired to **`Gmail account`**\n- Sends a styled HTML button to `caller_email` so PH telcos (Globe/Smart/DITO) never block the `/upload?token=...` URL.",
+        "height": 170,
+        "width": 360
+      },
+      "id": "92d288a9-a71d-4062-9827-ed27aeff15a1",
+      "name": "Sticky Note 66ad9163",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1730,
+        10
+      ]
+    },
+    {
+      "id": "3124a452-f67c-4980-b7f5-22d85473ff61",
+      "name": "Send Photo Upload Link (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1792,
+        224
+      ],
+      "parameters": {
+        "emailType": "html",
+        "message": "={{ $json.email_html }}",
+        "operation": "send",
+        "options": {
+          "appendAttribution": false
+        },
+        "resource": "message",
+        "sendTo": "={{ $json.caller_email }}",
+        "subject": "={{ $json.email_subject }}"
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "4db1611c-9565-4b11-bbdd-0e4fa4770039"
+    },
+    {
+      "id": "7d614f54-78d1-4cc1-94bc-a3f56c4459b8",
+      "name": "Lookup Pending Ticket (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        448,
+        224
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "call_id",
+              "keyValue": "={{ $json.call_id }}"
+            }
+          ]
+        },
+        "limit": 1,
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "resource": "row",
+        "returnAll": false,
+        "tableId": "tickets"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "9c4b8faf-dacb-4a4b-94aa-ca8c997bad50",
+      "name": "IF Pending Ticket Exists",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        672,
+        224
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ Boolean($json.id) }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          }
+        }
+      }
+    },
+    {
+      "id": "12eefa1b-8a8f-4513-8d1b-ce93b060fb55",
+      "name": "Create Pending Ticket (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        896,
+        320
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "call_id",
+              "fieldValue": "={{ $(\"Normalize Photo Request\").first().json.call_id }}"
+            },
+            {
+              "fieldId": "caller_name",
+              "fieldValue": "={{ $(\"Normalize Photo Request\").first().json.caller_name }}"
+            },
+            {
+              "fieldId": "caller_phone",
+              "fieldValue": "={{ $(\"Normalize Photo Request\").first().json.phone || \"pending\" }}"
+            },
+            {
+              "fieldId": "caller_email",
+              "fieldValue": "={{ $(\"Normalize Photo Request\").first().json.caller_email }}"
+            },
+            {
+              "fieldId": "status",
+              "fieldValue": "pending_intake"
+            },
+            {
+              "fieldId": "urgency_tier",
+              "fieldValue": "P3"
+            },
+            {
+              "fieldId": "trade_category",
+              "fieldValue": "unknown"
+            }
+          ]
+        },
+        "operation": "create",
+        "resource": "row",
+        "tableId": "tickets"
+      }
+    },
+    {
+      "id": "0e4d5842-1c3f-48a4-a672-9e6f0d6d9017",
+      "name": "Fetch Ticket Eligibility (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        448,
+        544
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $json.ticket_id }}"
+            }
+          ]
+        },
+        "limit": 1,
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "resource": "row",
+        "returnAll": false,
+        "tableId": "tickets"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "e0ac59f8-ee1c-4729-b9d4-c8dc9b49fcd7",
+      "name": "Fetch Priority-1 On-Call Tech",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        672,
+        544
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "is_on_call",
+              "keyValue": "true"
+            },
+            {
+              "condition": "eq",
+              "keyName": "is_active",
+              "keyValue": "true"
+            },
+            {
+              "condition": "eq",
+              "keyName": "role",
+              "keyValue": "tech"
+            }
+          ]
+        },
+        "limit": 1,
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "orderBy": "on_call_priority.asc",
+        "resource": "row",
+        "returnAll": false,
+        "tableId": "technicians"
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Webhook: Check Service Area": {
+      "main": [
+        [
+          {
+            "node": "Validate ZIP, Trade & After-Hours (<300ms)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate ZIP, Trade & After-Hours (<300ms)": {
+      "main": [
+        [
+          {
+            "node": "Respond: Service Area Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: Send Photo Link": {
+      "main": [
+        [
+          {
+            "node": "Normalize Photo Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Upload Token Payload": {
+      "main": [
+        [
+          {
+            "node": "Sign Upload Token HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign Upload Token HMAC": {
+      "main": [
+        [
+          {
+            "node": "Assemble Upload URL & Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: Request Warm Transfer": {
+      "main": [
+        [
+          {
+            "node": "Normalize Transfer Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard Warm Transfer Eligibility": {
+      "main": [
+        [
+          {
+            "node": "Respond: Transfer Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Upload URL & Email": {
+      "main": [
+        [
+          {
+            "node": "Send Photo Upload Link (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Photo Upload Link (Gmail)": {
+      "main": [
+        [
+          {
+            "node": "Respond: Photo Link Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Photo Request": {
+      "main": [
+        [
+          {
+            "node": "Lookup Pending Ticket (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Pending Ticket (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "IF Pending Ticket Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Pending Ticket Exists": {
+      "main": [
+        [
+          {
+            "node": "Build Upload Token Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Pending Ticket (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Pending Ticket (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Build Upload Token Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Transfer Request": {
+      "main": [
+        [
+          {
+            "node": "Fetch Ticket Eligibility (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Ticket Eligibility (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Fetch Priority-1 On-Call Tech",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Priority-1 On-Call Tech": {
+      "main": [
+        [
+          {
+            "node": "Guard Warm Transfer Eligibility",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "8c362717-3a21-4119-9390-a4d3a389c51b",
+      "name": "Tool 1: Geofence & Fee Check (<300ms)",
+      "nodeNames": [
+        "Validate ZIP, Trade & After-Hours (<300ms)",
+        "Respond: Service Area Result"
+      ],
+      "description": "Pure-JS ZIP, trade, and after-hours fee validation with zero DB hops"
+    },
+    {
+      "id": "0e76bdbe-d1f6-4970-bfac-365a712a89a9",
+      "name": "Tool 2: Mid-Call Photo Link (Gmail)",
+      "nodeNames": [
+        "Normalize Photo Request",
+        "Lookup Pending Ticket (Supabase)",
+        "IF Pending Ticket Exists",
+        "Create Pending Ticket (Supabase)",
+        "Build Upload Token Payload",
+        "Sign Upload Token HMAC",
+        "Assemble Upload URL & Email",
+        "Send Photo Upload Link (Gmail)",
+        "Respond: Photo Link Sent",
+        "Sticky Note baa512b1",
+        "Sticky Note a04ddad5",
+        "Sticky Note 66ad9163"
+      ],
+      "description": "Creates or reuses pending Supabase ticket, signs HMAC upload token, emails camera button via Gmail"
+    },
+    {
+      "id": "c869c67c-3206-4579-b6b1-3cc77c3a16f6",
+      "name": "Tool 3: Warm Transfer Safety Guard",
+      "nodeNames": [
+        "Normalize Transfer Request",
+        "Fetch Ticket Eligibility (Supabase)",
+        "Fetch Priority-1 On-Call Tech",
+        "Guard Warm Transfer Eligibility",
+        "Respond: Transfer Decision",
+        "Sticky Note b0ee1f05"
+      ],
+      "description": "Blocks life-safety/non-P1 transfers and resolves Priority-1 on-call technician from Supabase"
+    }
+  ],
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "f133edf6-b0c8-4c9a-b54b-2f2a5456bde3"
+}

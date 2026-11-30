@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Quick Photo Upload — Emergency Dispatch</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 antialiased">
+  <main class="mx-auto max-w-md px-4 py-6 sm:py-10">
+    <!-- Brand Header -->
+    <div class="mb-5 flex items-center justify-between">
+      <div>
+        <p id="companyName" class="text-xs font-semibold uppercase tracking-wider text-sky-400">Emergency Dispatch</p>
+        <h1 class="text-2xl font-bold tracking-tight text-white">Send Issue Photos</h1>
+      </div>
+      <span id="ticketBadge" class="hidden rounded-full bg-slate-800 px-3 py-1 text-xs font-mono font-semibold text-sky-300 ring-1 ring-slate-700"></span>
+    </div>
+
+    <!-- Loading State -->
+    <section id="loadingCard" class="rounded-2xl bg-slate-900 p-6 ring-1 ring-slate-800">
+      <div class="flex items-center gap-3 text-slate-300">
+        <span class="h-4 w-4 animate-spin rounded-full border-2 border-sky-400 border-t-transparent"></span>
+        <span>Verifying your secure upload link...</span>
+      </div>
+    </section>
+
+    <!-- Error / Invalid Token State -->
+    <section id="errorCard" class="hidden rounded-2xl bg-red-950/50 p-6 ring-1 ring-red-800/70">
+      <h2 class="text-lg font-semibold text-red-200">Link Invalid or Expired</h2>
+      <p id="errorMessage" class="mt-2 text-sm text-red-200/80"></p>
+      <p class="mt-4 text-xs text-slate-300">
+        Stay on the line with your dispatch coordinator to request a fresh upload link. If you smell gas, see fire, or hear a CO alarm, leave immediately and dial <strong>911</strong>.
+      </p>
+    </section>
+
+    <!-- Active Upload Form -->
+    <section id="uploadCard" class="hidden rounded-2xl bg-slate-900 p-5 shadow-xl ring-1 ring-slate-800">
+      <div class="rounded-xl bg-slate-800/70 p-3.5 text-sm text-slate-200">
+        <p><span class="font-semibold text-white" id="greetingName">Hi there</span> — snap <strong class="text-sky-300">1 to 3 clear photos</strong> of the leak, pipe, shutoff valve, or unit. No login required.</p>
+        <p id="slotsNote" class="mt-1 text-xs text-slate-400"></p>
+      </div>
+
+      <form id="uploadForm" class="mt-5 space-y-4">
+        <label
+          for="photoInput"
+          class="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-sky-500/60 bg-sky-500/10 px-4 py-8 text-center transition active:scale-[0.99] hover:bg-sky-500/15"
+        >
+          <svg class="mb-2 h-10 w-10 text-sky-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h2l1.5-2h7L17 7h2a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+            <circle cx="12" cy="13" r="3.5" />
+          </svg>
+          <span class="text-base font-semibold text-white">Tap to Take or Choose Photos</span>
+          <span class="mt-1 text-xs text-slate-400">JPG, PNG, WEBP, HEIC &middot; Up to 3 photos (10MB max each)</span>
+          <input
+            id="photoInput"
+            name="photos"
+            type="file"
+            accept="image/*"
+            capture="environment"
+            multiple
+            class="sr-only"
+          />
+        </label>
+
+        <!-- Preview Grid -->
+        <div id="previewGrid" class="hidden grid grid-cols-3 gap-2.5"></div>
+
+        <!-- Inline Status -->
+        <div id="inlineAlert" class="hidden rounded-xl px-3.5 py-2.5 text-sm"></div>
+
+        <button
+          id="submitBtn"
+          type="submit"
+          disabled
+          class="w-full rounded-xl bg-sky-500 px-5 py-4 text-base font-bold text-slate-950 shadow-lg shadow-sky-500/20 transition disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400 enabled:hover:bg-sky-400 enabled:active:scale-[0.99]"
+        >
+          Send Photos to Technician
+        </button>
+      </form>
+    </section>
+
+    <!-- Success State -->
+    <section id="successCard" class="hidden rounded-2xl bg-emerald-950/50 p-6 ring-1 ring-emerald-700/70">
+      <div class="flex items-center gap-3">
+        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
+          <svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+          </svg>
+        </div>
+        <div>
+          <h2 class="text-lg font-bold text-emerald-200">Photos Attached!</h2>
+          <p id="successSummary" class="text-sm text-emerald-100/80"></p>
+        </div>
+      </div>
+      <div id="uploadedThumbs" class="mt-4 grid grid-cols-3 gap-2"></div>
+      <p class="mt-4 rounded-xl bg-slate-900/80 p-3 text-xs text-slate-300">
+        You can return to your phone call now. Our on-call technician will automatically see these photos before arriving.
+      </p>
+      <button
+        id="addMoreBtn"
+        type="button"
+        class="mt-4 hidden w-full rounded-xl bg-slate-800 px-4 py-3 text-sm font-semibold text-white ring-1 ring-slate-700 hover:bg-slate-700"
+      >
+        Add Another Photo
+      </button>
+    </section>
+
+    <!-- Safety Footer -->
+    <footer class="mt-6 text-center text-xs text-slate-500">
+      Life-safety emergency (gas smell, fire, arcing wires, CO alarm)? Evacuate &amp; call <strong class="text-slate-300">911</strong> immediately.
+    </footer>
+  </main>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('token') || '';
+
+    const el = {
+      companyName: document.getElementById('companyName'),
+      ticketBadge: document.getElementById('ticketBadge'),
+      loadingCard: document.getElementById('loadingCard'),
+      errorCard: document.getElementById('errorCard'),
+      errorMessage: document.getElementById('errorMessage'),
+      uploadCard: document.getElementById('uploadCard'),
+      greetingName: document.getElementById('greetingName'),
+      slotsNote: document.getElementById('slotsNote'),
+      photoInput: document.getElementById('photoInput'),
+      previewGrid: document.getElementById('previewGrid'),
+      inlineAlert: document.getElementById('inlineAlert'),
+      submitBtn: document.getElementById('submitBtn'),
+      uploadForm: document.getElementById('uploadForm'),
+      successCard: document.getElementById('successCard'),
+      successSummary: document.getElementById('successSummary'),
+      uploadedThumbs: document.getElementById('uploadedThumbs'),
+      addMoreBtn: document.getElementById('addMoreBtn')
+    };
+
+    let remainingSlots = 3;
+    let selectedFiles = [];
+
+    function showError(msg) {
+      el.loadingCard.classList.add('hidden');
+      el.uploadCard.classList.add('hidden');
+      el.errorMessage.textContent = msg;
+      el.errorCard.classList.remove('hidden');
+    }
+
+    function setInlineAlert(msg, isError = true) {
+      if (!msg) {
+        el.inlineAlert.classList.add('hidden');
+        return;
+      }
+      el.inlineAlert.textContent = msg;
+      el.inlineAlert.className = isError
+        ? 'rounded-xl bg-red-950/70 px-3.5 py-2.5 text-sm text-red-200 ring-1 ring-red-800'
+        : 'rounded-xl bg-sky-950/70 px-3.5 py-2.5 text-sm text-sky-200 ring-1 ring-sky-800';
+      el.inlineAlert.classList.remove('hidden');
+    }
+
+    function renderPreviews() {
+      el.previewGrid.innerHTML = '';
+      if (selectedFiles.length === 0) {
+        el.previewGrid.classList.add('hidden');
+        el.submitBtn.disabled = true;
+        return;
+      }
+      el.previewGrid.classList.remove('hidden');
+      el.submitBtn.disabled = false;
+      el.submitBtn.textContent = `Send ${selectedFiles.length} Photo${selectedFiles.length > 1 ? 's' : ''} to Technician`;
+
+      selectedFiles.forEach((file, idx) => {
+        const card = document.createElement('div');
+        card.className = 'relative aspect-square overflow-hidden rounded-xl bg-slate-800 ring-1 ring-slate-700';
+
+        const img = document.createElement('img');
+        img.src = URL.createObjectURL(file);
+        img.alt = file.name;
+        img.className = 'h-full w-full object-cover';
+
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.textContent = '×';
+        rm.className = 'absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-slate-950/80 text-sm font-bold text-white';
+        rm.addEventListener('click', () => {
+          selectedFiles.splice(idx, 1);
+          setInlineAlert('');
+          renderPreviews();
+        });
+
+        card.appendChild(img);
+        card.appendChild(rm);
+        el.previewGrid.appendChild(card);
+      });
+    }
+
+    el.photoInput.addEventListener('change', (e) => {
+      const incoming = Array.from(e.target.files || []);
+      if (!incoming.length) return;
+      const combined = [...selectedFiles, ...incoming];
+      if (combined.length > remainingSlots) {
+        setInlineAlert(`You can attach up to ${remainingSlots} photo${remainingSlots === 1 ? '' : 's'} for this ticket.`);
+        selectedFiles = combined.slice(0, remainingSlots);
+      } else {
+        setInlineAlert('');
+        selectedFiles = combined;
+      }
+      el.photoInput.value = '';
+      renderPreviews();
+    });
+
+    el.uploadForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!selectedFiles.length) return;
+
+      el.submitBtn.disabled = true;
+      el.submitBtn.textContent = 'Uploading...';
+      setInlineAlert('');
+
+      try {
+        const fd = new FormData();
+        selectedFiles.forEach((f) => fd.append('photos', f));
+        const res = await fetch(`/api/upload?token=${encodeURIComponent(token)}`, {
+          method: 'POST',
+          body: fd
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'Upload failed');
+        }
+
+        remainingSlots = Math.max(0, 3 - data.total_photos);
+        selectedFiles = [];
+        renderPreviews();
+
+        el.uploadCard.classList.add('hidden');
+        el.successCard.classList.remove('hidden');
+        el.successSummary.textContent = `${data.uploaded_count} photo${data.uploaded_count > 1 ? 's' : ''} added to ticket ${data.ticket_number} (${data.total_photos}/3 total).`;
+        el.uploadedThumbs.innerHTML = '';
+        (data.photos || []).forEach((p) => {
+          const img = document.createElement('img');
+          img.src = p.public_url;
+          img.alt = 'Uploaded issue photo';
+          img.className = 'aspect-square w-full rounded-lg object-cover ring-1 ring-emerald-700/60';
+          el.uploadedThumbs.appendChild(img);
+        });
+
+        if (remainingSlots > 0) {
+          el.addMoreBtn.classList.remove('hidden');
+        } else {
+          el.addMoreBtn.classList.add('hidden');
+        }
+      } catch (err) {
+        setInlineAlert(err.message);
+        el.submitBtn.disabled = false;
+        el.submitBtn.textContent = 'Retry Photo Upload';
+      }
+    });
+
+    el.addMoreBtn.addEventListener('click', () => {
+      el.successCard.classList.add('hidden');
+      el.slotsNote.textContent = `${remainingSlots} photo slot${remainingSlots === 1 ? '' : 's'} remaining.`;
+      el.uploadCard.classList.remove('hidden');
+    });
+
+    async function init() {
+      if (!token) {
+        return showError('No upload token was found in this URL.');
+      }
+      try {
+        const res = await fetch(`/api/upload/validate?token=${encodeURIComponent(token)}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          return showError(data.error || 'This link is invalid or expired.');
+        }
+        el.companyName.textContent = data.company_name || 'Emergency Dispatch';
+        el.ticketBadge.textContent = data.ticket_number;
+        el.ticketBadge.classList.remove('hidden');
+        el.greetingName.textContent = data.caller_name ? `Hi ${data.caller_name}` : 'Hi there';
+        remainingSlots = data.remaining_slots;
+        el.slotsNote.textContent = remainingSlots > 0
+          ? `${data.existing_photos}/3 photos attached · ${remainingSlots} remaining.`
+          : 'All 3 photo slots have already been uploaded for this ticket.';
+
+        el.loadingCard.classList.add('hidden');
+        if (remainingSlots === 0) {
+          el.successSummary.textContent = `3/3 photos already attached to ticket ${data.ticket_number}.`;
+          el.successCard.classList.remove('hidden');
+        } else {
+          el.uploadCard.classList.remove('hidden');
+        }
+      } catch (err) {
+        showError('Could not connect to dispatch server. Please refresh and try again.');
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>

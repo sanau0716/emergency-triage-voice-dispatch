@@ -1,0 +1,233 @@
+{
+  "platform": "retell_ai",
+  "schema_version": "1.1.0",
+  "agent_defaults": {
+    "voice_speed": 1.05,
+    "responsiveness": 0.9,
+    "interruption_sensitivity": 0.85,
+    "enable_backchannel": true,
+    "ambient_sound": "off",
+    "post_call_webhook_url": "{{N8N_BASE_URL}}/webhook/emergency-dispatch/triage/submit"
+  },
+  "tools": [
+    {
+      "type": "custom",
+      "name": "check_service_area",
+      "description": "Deterministically validates whether the caller's 4-digit PH postal code (or 5-digit ZIP code) and plumbing/HVAC job type are covered, and returns after-hours status plus the emergency dispatch fee.",
+      "url": "{{N8N_BASE_URL}}/webhook/emergency-dispatch/midcall/check-service-area",
+      "method": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Awtomate-Secret": "{{WEBHOOK_SHARED_SECRET}}"
+      },
+      "timeout_ms": 2500,
+      "speak_during_execution": true,
+      "execution_message_description": "Let me quickly check coverage for your postal code.",
+      "speak_after_execution": true,
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["zip_code", "job_type"],
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "description": "Unique voice call identifier used for tracing and idempotency."
+          },
+          "zip_code": {
+            "type": "string",
+            "description": "Caller's 4-digit Philippine postal code (e.g., '1200', '1634') or 5-digit ZIP code."
+          },
+          "job_type": {
+            "type": "string",
+            "enum": ["plumbing", "hvac", "electrical", "other"],
+            "description": "Normalized service trade requested by the caller."
+          }
+        }
+      }
+    },
+    {
+      "type": "custom",
+      "name": "send_photo_upload_link",
+      "description": "Creates a pending ticket record and emails the caller an instant, zero-login mobile photo upload button (1-3 photos) via Gmail during the call.",
+      "url": "{{N8N_BASE_URL}}/webhook/emergency-dispatch/midcall/send-photo-link",
+      "method": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Awtomate-Secret": "{{WEBHOOK_SHARED_SECRET}}"
+      },
+      "timeout_ms": 5000,
+      "speak_during_execution": true,
+      "execution_message_description": "Sending that photo upload link to your email right now.",
+      "speak_after_execution": true,
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["email", "caller_name"],
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "description": "Unique voice call identifier used to create/link the pending ticket."
+          },
+          "email": {
+            "type": "string",
+            "description": "Caller's email address where the clickable upload button will be delivered."
+          },
+          "phone": {
+            "type": "string",
+            "description": "Caller's callback mobile number (e.g., '+639171234567')."
+          },
+          "caller_name": {
+            "type": "string",
+            "description": "Caller's name for personalizing the email."
+          }
+        }
+      }
+    },
+    {
+      "type": "custom",
+      "name": "submit_triage_ticket",
+      "description": "Submits structured intake facts to the deterministic triage engine (Workflow 02), which calculates P1/P2/P3/LIFE_SAFETY/REJECTED, saves the ticket, links uploaded photos, emails confirmation via Gmail, and starts Telegram on-call escalation for approved P1 tickets.",
+      "url": "{{N8N_BASE_URL}}/webhook/emergency-dispatch/triage/submit",
+      "method": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Awtomate-Secret": "{{WEBHOOK_SHARED_SECRET}}"
+      },
+      "timeout_ms": 8000,
+      "speak_during_execution": true,
+      "execution_message_description": "I'm logging your ticket and checking dispatch priority right now.",
+      "speak_after_execution": true,
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "call_id",
+          "caller_phone",
+          "trade_category",
+          "issue_summary",
+          "severity_flags",
+          "life_safety_hard_stop"
+        ],
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "description": "Unique Retell call ID (strict idempotency key)."
+          },
+          "caller_name": {
+            "type": "string",
+            "description": "Caller's full name."
+          },
+          "caller_phone": {
+            "type": "string",
+            "description": "Best callback mobile number (e.g., '+639171234567')."
+          },
+          "caller_email": {
+            "type": "string",
+            "description": "Caller's email address for ticket confirmation delivery."
+          },
+          "service_address": {
+            "type": "string",
+            "description": "Full street address including unit/floor/barangay."
+          },
+          "service_zip": {
+            "type": "string",
+            "description": "4-digit PH postal code or 5-digit ZIP code."
+          },
+          "property_type": {
+            "type": "string",
+            "enum": ["residential", "commercial", "multi_family", "unknown"],
+            "description": "Type of property experiencing the issue."
+          },
+          "trade_category": {
+            "type": "string",
+            "enum": ["plumbing", "hvac", "electrical", "other"],
+            "description": "Service trade category."
+          },
+          "issue_summary": {
+            "type": "string",
+            "description": "Concise, factual summary of the reported problem."
+          },
+          "severity_flags": {
+            "type": "object",
+            "description": "Factual boolean indicators observed during intake. Never guess urgency tier.",
+            "properties": {
+              "gas_smell": { "type": "boolean" },
+              "fire_or_smoke": { "type": "boolean" },
+              "electrical_arcing": { "type": "boolean" },
+              "co_alarm": { "type": "boolean" },
+              "active_flooding": { "type": "boolean" },
+              "shutoff_inaccessible": { "type": "boolean" },
+              "sewage_backup": { "type": "boolean" },
+              "no_heat_freezing": { "type": "boolean" },
+              "no_ac_extreme_heat": { "type": "boolean" },
+              "total_water_loss": { "type": "boolean" },
+              "commercial_shutdown": { "type": "boolean" },
+              "contained_leak": { "type": "boolean" },
+              "no_hot_water": { "type": "boolean" },
+              "single_fixture_clog": { "type": "boolean" },
+              "partial_hvac_issue": { "type": "boolean" }
+            }
+          },
+          "is_after_hours": {
+            "type": "boolean",
+            "description": "Value returned by check_service_area."
+          },
+          "emergency_fee_approved": {
+            "type": "boolean",
+            "description": "True ONLY if the caller gave explicit verbal approval for the after-hours dispatch fee."
+          },
+          "life_safety_hard_stop": {
+            "type": "boolean",
+            "description": "True if intake was halted due to gas leak, fire/smoke, electrical arcing, downed power line, or CO alarm."
+          },
+          "whisper_summary": {
+            "type": "string",
+            "description": "1-sentence private briefing for the on-call technician before warm transfer."
+          },
+          "recording_url": {
+            "type": "string",
+            "description": "Call recording URL."
+          },
+          "transcript": {
+            "type": "string",
+            "description": "Call transcript excerpt or full transcript."
+          }
+        }
+      }
+    },
+    {
+      "type": "custom",
+      "name": "request_warm_transfer",
+      "description": "Validates that a finalized P1 ticket is eligible for live warm transfer, retrieves the primary on-call technician's phone/SIP target, and logs the 1-sentence whisper brief before bridging the caller.",
+      "url": "{{N8N_BASE_URL}}/webhook/emergency-dispatch/midcall/warm-transfer",
+      "method": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Awtomate-Secret": "{{WEBHOOK_SHARED_SECRET}}"
+      },
+      "timeout_ms": 4000,
+      "speak_during_execution": true,
+      "execution_message_description": "Please hold a moment while I connect you to our on-call technician.",
+      "speak_after_execution": true,
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ticket_id", "whisper_summary"],
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "description": "Unique voice call identifier."
+          },
+          "ticket_id": {
+            "type": "string",
+            "description": "Ticket UUID returned by submit_triage_ticket."
+          },
+          "whisper_summary": {
+            "type": "string",
+            "description": "Concise 1-sentence private brief spoken to the technician before bridging the caller."
+          }
+        }
+      }
+    }
+  ]
+}

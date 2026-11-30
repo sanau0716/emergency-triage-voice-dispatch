@@ -1,0 +1,20 @@
+{
+  "name": "emergency-triage-voice-dispatch",
+  "version": "1.0.0",
+  "description": "Lightweight, production-ready Emergency Triage & Field Dispatch Voice AI MVP (Retell AI + Twilio + n8n + Supabase + Express)",
+  "type": "module",
+  "main": "web-app/server.js",
+  "scripts": {
+    "start": "node web-app/server.js",
+    "dev": "node --watch web-app/server.js",
+    "test": "node tests/simulate-calls.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "multer": "^2.5.0"
+  }
+}

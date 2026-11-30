@@ -1,0 +1,6 @@
+node_modules/
+.env
+web-app/data/
+web-app/uploads/
+*.log
+.DS_Store

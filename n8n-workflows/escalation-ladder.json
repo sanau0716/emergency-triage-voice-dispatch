@@ -1,0 +1,1209 @@
+{
+  "name": "Emergency Dispatch — 03 On-Call Escalation Ladder",
+  "nodes": [
+    {
+      "id": "e6c06344-a13d-4889-be4a-13529ec67e39",
+      "name": "Called by WF02 Triage",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        80
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "dd9b3136-8c05-499d-8172-9b1dc88173fc",
+      "name": "Normalize Escalation Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        224,
+        192
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ticket-id",
+              "name": "ticket_id",
+              "value": "={{ $json.body?.ticket_id ?? $json.ticket_id ?? \"\" }}",
+              "type": "string"
+            },
+            {
+              "id": "call-id",
+              "name": "call_id",
+              "value": "={{ $json.body?.call_id ?? $json.call_id ?? \"\" }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1aef8f7b-e4fa-47f1-91bd-9eae04ac0519",
+      "name": "Guard: Unclaimed P1 Only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const ticket = $('Fetch Ticket (Supabase)').first().json || {};\nconst photos = $input.all().map((i) => i.json).filter((p) => p && p.public_url);\nconst eligible = Boolean(\n  ticket.id &&\n  ticket.urgency_tier === 'P1' &&\n  !ticket.life_safety_hard_stop &&\n  ['new', 'escalating'].includes(ticket.status) &&\n  !ticket.assigned_tech_id\n);\nreturn [{ json: { eligible, ticket, photos } }];"
+      }
+    },
+    {
+      "id": "ae2aa3ee-8857-41ff-a744-e3b4a3f0ae6f",
+      "name": "IF Eligible P1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1120,
+        192
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.eligible }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "1b6b55c9-290b-4f91-a3d3-680066bc54b3",
+      "name": "Build Escalation Steps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const techs = $input.all().map((i) => i.json).filter((t) => t && t.id);\nconst ctx = $('Guard: Unclaimed P1 Only').first().json;\nconst ttlMin = Number($env.ACK_TOKEN_TTL_MIN || 30);\nconst exp = Math.floor(Date.now() / 1000) + ttlMin * 60;\nreturn techs.map((tech, idx) => ({\n  json: {\n    step_number: idx + 1,\n    tech,\n    ticket: ctx.ticket,\n    photos: ctx.photos || [],\n    exp: String(exp),\n    signing_input: `${ctx.ticket.id}:${tech.id}:${exp}`\n  }\n}));"
+      }
+    },
+    {
+      "id": "e110ecec-64b7-499c-be4d-51d6c6133893",
+      "name": "IF All Techs Timed Out",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2240,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              },
+              "rightValue": "claimed"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "04b8661e-08b1-407b-8ee9-1b5a690d7293",
+      "name": "Alert Ops Manager (Webhook)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2912,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OPS_MANAGER_WEBHOOK_URL || \"https://hooks.example.com/ops-emergency-fallback\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpTemplatedCustomAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ alert: \"CRITICAL_OPS_FALLBACK\", ticket_id: $(\"Final Unclaimed Check\").item.json.id, ticket_number: $(\"Final Unclaimed Check\").item.json.ticket_number, address: $(\"Final Unclaimed Check\").item.json.service_address, issue: $(\"Final Unclaimed Check\").item.json.issue_summary }) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5bc9fd1f-a486-4490-a0c2-3f868d6ac634",
+      "name": "IF Already Claimed (Pre)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2240,
+        192
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "claimed"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "99f0c2f4-d0ca-44cc-9d2f-979f6fd64fc8",
+      "name": "Sign 1-Click Ack HMAC",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        2464,
+        192
+      ],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "type": "SHA256",
+        "encoding": "base64",
+        "dataPropertyName": "hmac_b64",
+        "value": "={{ $(\"Loop Over On-Call Techs\").item.json.signing_input }}",
+        "secret": "={{ $env.TOKEN_SIGNING_SECRET || \"replace-with-TOKEN_SIGNING_SECRET\" }}"
+      }
+    },
+    {
+      "id": "0e02e372-a916-4fef-838f-256cf87cdaa6",
+      "name": "Build Ack URL & Telegram Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const step = $('Loop Over On-Call Techs').item.json;\nconst rawSig = String($input.first().json.hmac_b64 || '');\nconst sig = rawSig.replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');\nconst baseUrl = ($env.PUBLIC_BASE_URL || 'http://localhost:3080').replace(/\\/$/, '');\nconst ackUrl = `${baseUrl}/api/ack?ticket_id=${encodeURIComponent(step.ticket.id)}&tech_id=${encodeURIComponent(step.tech.id)}&exp=${step.exp}&sig=${encodeURIComponent(sig)}`;\nconst photos = step.photos || [];\nconst photoLine = photos.length > 0\n  ? `<b>Photos (${photos.length}):</b>\\n${photos.map((p, i) => `• <a href=\"${p.public_url}\">Photo ${i + 1}</a>`).join('\\n')}`\n  : '<b>Photos:</b> None attached';\nconst escapeHtml = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst telegramHtml =\n  `🚨 <b>P1 EMERGENCY — ${escapeHtml(step.ticket.ticket_number)}</b> (Step ${step.step_number})\\n` +\n  `<b>Tech:</b> ${escapeHtml(step.tech.name)}\\n` +\n  `<b>Caller:</b> ${escapeHtml(step.ticket.caller_name)} (${escapeHtml(step.ticket.caller_phone)})\\n` +\n  `<b>Address:</b> ${escapeHtml(step.ticket.service_address || 'Pending')} ${escapeHtml(step.ticket.service_zip || '')}\\n` +\n  `<b>Issue:</b> ${escapeHtml(step.ticket.issue_summary)}\\n` +\n  `${photoLine}`;\nconst techChatId = String(step.tech.telegram_chat_id || $env.TELEGRAM_DEFAULT_TECH_CHAT_ID || '').trim();\nreturn [{\n  json: {\n    ticket_id: step.ticket.id,\n    ticket_number: step.ticket.ticket_number,\n    tech_id: step.tech.id,\n    tech_name: step.tech.name,\n    tech_chat_id: techChatId,\n    step_number: step.step_number,\n    ack_url: ackUrl,\n    telegram_html: telegramHtml\n  }\n}];"
+      }
+    },
+    {
+      "id": "40f22925-94d6-4d68-9c3e-3d07681d6c83",
+      "name": "Wait Escalation Timeout",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3584,
+        192
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ Number($env.ESCALATION_TIMEOUT_SEC || 120) }}",
+        "unit": "seconds"
+      },
+      "webhookId": "5545c369-92c5-4fbe-9d90-993242fb114c"
+    },
+    {
+      "id": "607c63f7-60ad-4d84-bae1-0d7b323898fe",
+      "name": "IF Claimed During Wait",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        4032,
+        192
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "claimed"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "057e1601-e84a-4032-be73-2fe7b054e48d",
+      "name": "Loop Over On-Call Techs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1792,
+        192
+      ],
+      "parameters": {
+        "batchSize": 1
+      }
+    },
+    {
+      "id": "882ed28a-4afa-4faa-83de-2009dc9cc84f",
+      "name": "Webhook: Start Escalation",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        272
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "emergency-dispatch/escalation/start",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {
+          "responseData": "{\"ok\":true,\"accepted\":true}"
+        }
+      },
+      "webhookId": "d934f6ee-762c-43e6-a764-d9f1e68f76f1"
+    },
+    {
+      "id": "faad8e7e-c5cd-4972-a07d-25a254856e8c",
+      "name": "Sticky Note bafd6cb1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        420
+      ],
+      "parameters": {
+        "color": 4,
+        "content": "### CREDENTIAL — Webhook Auth (Connected)\n- Wired to **`X-Awtomate-Secret`** (`httpHeaderAuth`).\n- *Called directly by WF02 via Execute Sub-workflow without HTTP auth; webhook is for manual testing.*",
+        "height": 160,
+        "width": 340
+      }
+    },
+    {
+      "id": "fd278289-b353-4fbe-b6e9-74d8583e4726",
+      "name": "Sticky Note 08d131ab",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        448,
+        -90
+      ],
+      "parameters": {
+        "color": 5,
+        "content": "### CREDENTIAL — Supabase Connected (Native Nodes)\n- All 11 Supabase nodes across WF03 are natively wired to **`Supabase for Emergency Dispatch`** (`supabaseApi`).\n- Reads Host URL & Service Role secret from the credential—no `SUPABASE_URL` env var required!",
+        "height": 170,
+        "width": 440
+      }
+    },
+    {
+      "id": "fb091bcc-6e83-4692-b921-cd589b138f2a",
+      "name": "Sticky Note 0baa2ddb",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2420,
+        -20
+      ],
+      "parameters": {
+        "content": "### ENV VAR — 1-Click Ack Signature\n- Set n8n env var `TOKEN_SIGNING_SECRET` to match your Express web app `.env`.\n- Set `PUBLIC_BASE_URL` (e.g. `https://dispatch.yourdomain.com`) and `ESCALATION_TIMEOUT_SEC` (default `120`; set `5` for fast tests).",
+        "color": 6,
+        "width": 340,
+        "height": 180
+      }
+    },
+    {
+      "id": "242c036c-5bbd-472d-b37f-d55555e03fb1",
+      "name": "Sticky Note ee709cb7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        3040,
+        -40
+      ],
+      "parameters": {
+        "color": 4,
+        "content": "### CREDENTIAL — Telegram Bot Alerts (Connected)\n- **Type:** Telegram API (`telegramApi`) -> Auto-wired to **`Telegram account`**\n- Sends instant push alert with an inline **`✅ 1-Click Accept Job`** button!\n- Each technician stores their `telegram_chat_id` in `technicians.telegram_chat_id` (message `@userinfobot` on Telegram to get your ID, and send `/start` to your bot once).\n- Fallback env vars: `TELEGRAM_DEFAULT_TECH_CHAT_ID` & `OPS_MANAGER_TELEGRAM_CHAT_ID`.",
+        "height": 210,
+        "width": 400
+      }
+    },
+    {
+      "id": "48e5aef6-4feb-423e-a46c-2626b8e7b9e9",
+      "name": "Sticky Note e5d6bd3a",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2860,
+        -230
+      ],
+      "parameters": {
+        "color": 4,
+        "content": "### CREDENTIAL SETUP — Ops Manager HTTP Webhook\n- **Auth Mode:** Generic Credential Type → **Custom Auth (Templated)** (`httpTemplatedCustomAuth`)\n- **Template JSON:** `{\"headers\":{\"Authorization\":\"Bearer {{api_key}}\"}}`\n- *(Or change Authentication to **None** for Slack/Discord incoming webhooks.)*\n- Set env vars `OPS_MANAGER_TELEGRAM_CHAT_ID` and `OPS_MANAGER_WEBHOOK_URL`.",
+        "height": 200,
+        "width": 380
+      }
+    },
+    {
+      "id": "0f728b8e-8856-47cf-87b6-e3fada755ef8",
+      "name": "Send Tech Alert (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3136,
+        192
+      ],
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": false,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.tech_chat_id }}",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "additionalFields": {
+                      "url": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.ack_url }}"
+                    },
+                    "text": "✅ 1-Click Accept Job"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "operation": "sendMessage",
+        "replyMarkup": "inlineKeyboard",
+        "resource": "message",
+        "text": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.telegram_html }}"
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "20c8cc67-c77c-433b-abcf-647df9d4d022"
+    },
+    {
+      "id": "a315eb79-c579-41ed-8d16-26d2c843b5ed",
+      "name": "Alert Ops Manager (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2688,
+        0
+      ],
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $env.OPS_MANAGER_TELEGRAM_CHAT_ID || $env.TELEGRAM_DEFAULT_TECH_CHAT_ID || \"\" }}",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "additionalFields": {
+                      "url": "={{ ($env.PUBLIC_BASE_URL || \"http://localhost:3080\").replace(/\\/$/, \"\") + \"/dispatch\" }}"
+                    },
+                    "text": "🚨 Open Live Dispatch Board"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "operation": "sendMessage",
+        "replyMarkup": "inlineKeyboard",
+        "resource": "message",
+        "text": "={{ \"🚨 <b>CRITICAL OPS FALLBACK</b>\\nAll on-call technicians timed out on P1 Ticket <b>\" + $(\"Final Unclaimed Check\").item.json.ticket_number + \"</b>.\\n<b>Address:</b> \" + ($(\"Final Unclaimed Check\").item.json.service_address || \"Pending\") + \"\\n<b>Issue:</b> \" + ($(\"Final Unclaimed Check\").item.json.issue_summary || \"\") }}"
+      },
+      "onError": "continueRegularOutput",
+      "webhookId": "1d3abe69-b9d4-4b45-a02c-e2e5a57d1c51"
+    },
+    {
+      "id": "fe5bb9cd-6abc-409a-888f-864100921458",
+      "name": "Fetch Ticket (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        448,
+        192
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $json.ticket_id }}"
+            }
+          ]
+        },
+        "limit": 1,
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "resource": "row",
+        "returnAll": false,
+        "tableId": "tickets"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "0d0a3c54-3fce-49e0-906b-b47561d53e79",
+      "name": "Fetch Attached Photos (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        672,
+        192
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "ticket_id",
+              "keyValue": "={{ $(\"Normalize Escalation Input\").first().json.ticket_id }}"
+            }
+          ]
+        },
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "resource": "row",
+        "returnAll": true,
+        "tableId": "ticket_photos"
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "6c966464-5e7c-4c18-96c8-f261ce66ea37",
+      "name": "Fetch On-Call Techs (Sorted)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1344,
+        192
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "is_on_call",
+              "keyValue": "true"
+            },
+            {
+              "condition": "eq",
+              "keyName": "is_active",
+              "keyValue": "true"
+            },
+            {
+              "condition": "eq",
+              "keyName": "role",
+              "keyValue": "tech"
+            }
+          ]
+        },
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "orderBy": "on_call_priority.asc",
+        "resource": "row",
+        "returnAll": true,
+        "tableId": "technicians"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "67e3868b-d333-490b-8044-4041747a7844",
+      "name": "Pre-Alert Claim Check",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2016,
+        192
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $json.ticket.id }}"
+            }
+          ]
+        },
+        "limit": 1,
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "resource": "row",
+        "returnAll": false,
+        "tableId": "tickets"
+      }
+    },
+    {
+      "id": "51c7677c-734a-492d-ab8f-1a84fc96899f",
+      "name": "Mark Ticket Escalating",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2912,
+        192
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "status",
+              "fieldValue": "escalating"
+            },
+            {
+              "fieldId": "escalation_step",
+              "fieldValue": "={{ $json.step_number }}"
+            }
+          ]
+        },
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $json.ticket_id }}"
+            }
+          ]
+        },
+        "matchType": "allFilters",
+        "operation": "update",
+        "resource": "row",
+        "tableId": "tickets"
+      }
+    },
+    {
+      "id": "97c3880a-b698-42f1-abf5-bf9d4a27617d",
+      "name": "Log alert_sent (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        3360,
+        192
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "ticket_id",
+              "fieldValue": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.ticket_id }}"
+            },
+            {
+              "fieldId": "technician_id",
+              "fieldValue": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.tech_id }}"
+            },
+            {
+              "fieldId": "step_number",
+              "fieldValue": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.step_number }}"
+            },
+            {
+              "fieldId": "action",
+              "fieldValue": "alert_sent"
+            },
+            {
+              "fieldId": "channel",
+              "fieldValue": "telegram"
+            },
+            {
+              "fieldId": "provider_message_id",
+              "fieldValue": "={{ String($json.result?.message_id || \"sent\") }}"
+            },
+            {
+              "fieldId": "notes",
+              "fieldValue": "={{ \"Telegram alert sent to \" + $(\"Build Ack URL & Telegram Alert\").item.json.tech_name }}"
+            }
+          ]
+        },
+        "operation": "create",
+        "resource": "row",
+        "tableId": "escalation_logs"
+      }
+    },
+    {
+      "id": "849501cd-6e36-4774-ae9e-d5c77ebf652e",
+      "name": "Post-Wait Claim Check",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        3808,
+        192
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.ticket_id }}"
+            }
+          ]
+        },
+        "limit": 1,
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "resource": "row",
+        "returnAll": false,
+        "tableId": "tickets"
+      }
+    },
+    {
+      "id": "9edd6eb9-fe67-4c9e-a16c-1dea4de5cacf",
+      "name": "Log Timeout & Cascade",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        4256,
+        272
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "ticket_id",
+              "fieldValue": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.ticket_id }}"
+            },
+            {
+              "fieldId": "technician_id",
+              "fieldValue": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.tech_id }}"
+            },
+            {
+              "fieldId": "step_number",
+              "fieldValue": "={{ $(\"Build Ack URL & Telegram Alert\").item.json.step_number }}"
+            },
+            {
+              "fieldId": "action",
+              "fieldValue": "timeout"
+            },
+            {
+              "fieldId": "channel",
+              "fieldValue": "telegram"
+            },
+            {
+              "fieldId": "notes",
+              "fieldValue": "={{ \"No response from \" + $(\"Build Ack URL & Telegram Alert\").item.json.tech_name + \" within \" + Number($env.ESCALATION_TIMEOUT_SEC || 120) + \"s; cascading.\" }}"
+            }
+          ]
+        },
+        "operation": "create",
+        "resource": "row",
+        "tableId": "escalation_logs"
+      }
+    },
+    {
+      "id": "acdd84ca-b8fc-49ae-9038-ab351aefc3a3",
+      "name": "Final Unclaimed Check",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2016,
+        0
+      ],
+      "parameters": {
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $(\"Normalize Escalation Input\").first().json.ticket_id }}"
+            }
+          ]
+        },
+        "limit": 1,
+        "matchType": "allFilters",
+        "operation": "getAll",
+        "resource": "row",
+        "returnAll": false,
+        "tableId": "tickets"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "f3fef377-1cc4-4f29-9d6c-5a53e2a9fd29",
+      "name": "Mark Ticket ops_escalated",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2464,
+        0
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "status",
+              "fieldValue": "ops_escalated"
+            },
+            {
+              "fieldId": "escalation_step",
+              "fieldValue": "={{ 99 }}"
+            }
+          ]
+        },
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $json.id }}"
+            }
+          ]
+        },
+        "matchType": "allFilters",
+        "operation": "update",
+        "resource": "row",
+        "tableId": "tickets"
+      }
+    },
+    {
+      "id": "0f3519c5-24b7-4e87-b806-731591b31f29",
+      "name": "Log ops_fallback_sent",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        0
+      ],
+      "parameters": {
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "ticket_id",
+              "fieldValue": "={{ $(\"Final Unclaimed Check\").item.json.id }}"
+            },
+            {
+              "fieldId": "step_number",
+              "fieldValue": "={{ 99 }}"
+            },
+            {
+              "fieldId": "action",
+              "fieldValue": "ops_fallback_sent"
+            },
+            {
+              "fieldId": "channel",
+              "fieldValue": "telegram"
+            },
+            {
+              "fieldId": "notes",
+              "fieldValue": "All on-call technicians timed out; Ops Manager alerted via Telegram & webhook."
+            }
+          ]
+        },
+        "operation": "create",
+        "resource": "row",
+        "tableId": "escalation_logs"
+      }
+    }
+  ],
+  "connections": {
+    "Called by WF02 Triage": {
+      "main": [
+        [
+          {
+            "node": "Normalize Escalation Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard: Unclaimed P1 Only": {
+      "main": [
+        [
+          {
+            "node": "IF Eligible P1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Escalation Steps": {
+      "main": [
+        [
+          {
+            "node": "Loop Over On-Call Techs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Already Claimed (Pre)": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Sign 1-Click Ack HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign 1-Click Ack HMAC": {
+      "main": [
+        [
+          {
+            "node": "Build Ack URL & Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over On-Call Techs": {
+      "main": [
+        [
+          {
+            "node": "Final Unclaimed Check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pre-Alert Claim Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: Start Escalation": {
+      "main": [
+        [
+          {
+            "node": "Normalize Escalation Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Ops Manager (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Alert Ops Manager (Webhook)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Escalation Input": {
+      "main": [
+        [
+          {
+            "node": "Fetch Ticket (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Ticket (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Fetch Attached Photos (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Attached Photos (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Guard: Unclaimed P1 Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Eligible P1": {
+      "main": [
+        [
+          {
+            "node": "Fetch On-Call Techs (Sorted)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch On-Call Techs (Sorted)": {
+      "main": [
+        [
+          {
+            "node": "Build Escalation Steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pre-Alert Claim Check": {
+      "main": [
+        [
+          {
+            "node": "IF Already Claimed (Pre)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Ack URL & Telegram Alert": {
+      "main": [
+        [
+          {
+            "node": "Mark Ticket Escalating",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Ticket Escalating": {
+      "main": [
+        [
+          {
+            "node": "Send Tech Alert (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Tech Alert (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Log alert_sent (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log alert_sent (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Wait Escalation Timeout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Escalation Timeout": {
+      "main": [
+        [
+          {
+            "node": "Post-Wait Claim Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post-Wait Claim Check": {
+      "main": [
+        [
+          {
+            "node": "IF Claimed During Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Claimed During Wait": {
+      "main": [
+        null,
+        [
+          {
+            "node": "Log Timeout & Cascade",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Timeout & Cascade": {
+      "main": [
+        [
+          {
+            "node": "Loop Over On-Call Techs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Unclaimed Check": {
+      "main": [
+        [
+          {
+            "node": "IF All Techs Timed Out",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF All Techs Timed Out": {
+      "main": [
+        [
+          {
+            "node": "Mark Ticket ops_escalated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Ticket ops_escalated": {
+      "main": [
+        [
+          {
+            "node": "Alert Ops Manager (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Ops Manager (Webhook)": {
+      "main": [
+        [
+          {
+            "node": "Log ops_fallback_sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "19651d2d-b3cb-4eed-a7fa-638c68134c10",
+      "name": "Load Ticket & On-Call Roster",
+      "nodeNames": [
+        "Normalize Escalation Input",
+        "Fetch Ticket (Supabase)",
+        "Fetch Attached Photos (Supabase)",
+        "Guard: Unclaimed P1 Only",
+        "IF Eligible P1",
+        "Fetch On-Call Techs (Sorted)",
+        "Build Escalation Steps",
+        "Sticky Note 08d131ab"
+      ],
+      "description": "Fetches P1 ticket, linked photos, and active on-call roster ordered by priority from Supabase"
+    },
+    {
+      "id": "862b9690-146a-4a3c-b6a9-375b42bde7a0",
+      "name": "Cascading Tech Escalation Loop",
+      "nodeNames": [
+        "Loop Over On-Call Techs",
+        "Pre-Alert Claim Check",
+        "IF Already Claimed (Pre)",
+        "Sign 1-Click Ack HMAC",
+        "Build Ack URL & Telegram Alert",
+        "Mark Ticket Escalating",
+        "Send Tech Alert (Telegram)",
+        "Log alert_sent (Supabase)",
+        "Wait Escalation Timeout",
+        "Post-Wait Claim Check",
+        "IF Claimed During Wait",
+        "Log Timeout & Cascade",
+        "Sticky Note 0baa2ddb",
+        "Sticky Note ee709cb7"
+      ],
+      "description": "Alerts each tech on Telegram with inline 1-click accept button, waits timeout, cascades if unclaimed"
+    },
+    {
+      "id": "955639f0-d675-4f90-a84e-24d3e15d6360",
+      "name": "Ops Manager Timeout Fallback",
+      "nodeNames": [
+        "Final Unclaimed Check",
+        "IF All Techs Timed Out",
+        "Mark Ticket ops_escalated",
+        "Alert Ops Manager (Telegram)",
+        "Alert Ops Manager (Webhook)",
+        "Log ops_fallback_sent",
+        "Sticky Note e5d6bd3a"
+      ],
+      "description": "Escalates to Ops Manager via Telegram and HTTP webhook if all on-call techs time out"
+    }
+  ],
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "9a0ab41c-4830-433b-bc3c-ff7098986d55"
+}
